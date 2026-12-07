@@ -37,6 +37,9 @@ def main():
                     help="tail-aware objective: maximize vmaf + w*p05")
     ap.add_argument("--objective", choices=["mean", "log"], default="mean",
                     help="log = sum log(vmaf): relative marginal gain protects tail GOPs")
+    ap.add_argument("--bit-scale", type=float, default=1.0,
+                    help="multiply predicted bits by this factor (global closed-loop "
+                         "calibration: measured/predicted from a prior encode)")
     ap.add_argument("--out", default="/dd2/andrei/pertitle/phase1/offsets_model.json")
     a = ap.parse_args()
 
@@ -58,6 +61,7 @@ def main():
     last = nframes - (n - 1) * a.gop
     if 0 < last < a.gop:
         bits[n - 1] *= last / a.gop
+    bits *= a.bit_scale
 
     target_bits = a.target_kbps * 1000.0 / 8.0 * (nframes / a.fps)
 
@@ -68,10 +72,12 @@ def main():
 
     lo, hi = 0.0, 1e-2
     min_bits = total(1e9)[0]
-    if min_bits > target_bits:
+    degenerate = min_bits > target_bits
+    if degenerate:
         print(f"WARNING: predicted min bits {min_bits/1000:.0f}kb exceeds target "
               f"{target_bits/1000:.0f}kb — allocation degenerate (bits head "
-              f"overpredicts; allocation will be uniform max-crf)", file=sys.stderr)
+              f"overpredicts; allocation will be uniform max-crf, offsets UNCLAMPED "
+              f"so global-calib can bootstrap from the true floor)", file=sys.stderr)
     while total(hi)[0] > target_bits and hi < 1e6:
         hi *= 2
     for _ in range(40):
@@ -85,7 +91,13 @@ def main():
     tb, pick = total(lam)
 
     crfs = [GRID[p] for p in pick]
-    offs = [round(max(-a.max_delta, min(a.max_delta, c - a.base_crf)), 2) for c in crfs]
+    if degenerate:
+        # target unreachable in-model: allow offsets to reach the grid edge (base_crf
+        # ±16 → crf 20..52). The loop's per-iter CAP limits motion; GLOBALCAL's scale
+        # measured at the true floor (~crf51) is <1 and re-allocation then hits target.
+        offs = [round(c - a.base_crf, 2) for c in crfs]
+    else:
+        offs = [round(max(-a.max_delta, min(a.max_delta, c - a.base_crf)), 2) for c in crfs]
     json.dump({"lam": float(lam), "pred_bits_total": float(tb),
                "target_bits": float(target_bits),
                "crfs": [float(c) for c in crfs], "offsets": [float(o) for o in offs]},

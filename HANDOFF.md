@@ -259,7 +259,8 @@ machine reboot; all pertitle jobs stopped, tree left as-is (no git ops per /save
   1080p→720p broadcast content): optimizer 0/14 GOPs, min −6.5 — no headroom, allocation noise only.
   Re-run at 300k (baseline in 60-85 regime) in flight. Lesson: on easy content choose target where
   baseline has headroom.
-- **Real-footage held-out demo (real5 = 40_main.mp4, out-of-corp model real_ho5) @ 20 kbps:**
+- **Real-footage held-out demo (real5 = 32_input2.mp4 hevc-720p50; real6 = 40_main.mp4;
+  out-of-corp model real_ho5) @ 20 kbps:**
   opt 25.2 vs base 28.4 kbps (−11% bits): mean **76.46→89.02 (+12.56)**, p05 +4.51, p01 **+22.27**,
   min **+28.69**, 11/14 GOPs. Starved GOPs rescued (47→67, 62.7→86.8, 64.8→90.2). real5's crf ladder
   tops at 99 kbps (crf22) — targets above that are out of the model's domain; 20k = headroom regime.
@@ -268,6 +269,99 @@ machine reboot; all pertitle jobs stopped, tree left as-is (no git ops per /save
 - Real-footage coverage finding: broadcast clips are LOW-complexity (cpx 0-69, vmaf 44-99) —
   below the synthetic training domain (cpx 55-400). The real corpus supplies the low-cpx regime;
   closed-loop calibration (measured bits) absorbs the out-of-domain allocation start.
+- **tsduck corpus expansion (user ask "more clips", in flight 2026-12-07):** 90 .ts / 23 GB / 25
+  categories probed (`tools/tsduck_probe.sh`); 11 decode-OK categories → `tools/gen_real2.sh` →
+  `real9..real19.mp4` (astra-sgt, australia-dttv, brazil×2, france-dttv 4K, france-dvbt2-uhd 4K,
+  italy, poland, russia, uk-freeview, usa-atsc). FAIL: multi-program muxes + T2MI files.
+  First signal: real9 (usa-atsc 551? — astra) cpx 100-107 = HIGH-complexity real content, fills the
+  gap left by the low-cpx fass broadcast set. Dataset build (16 crfs × 11 clips ≈ 2800 rows) in
+  flight → then `model_all28` (9 synthetic + 19 real) + `model_ho10` (real10 out) via /tmp/mixed_chain.sh.
+  Build parallelized (batches of 5, /tmp/real2_par.sh). real9 ladder: 129kbps@crf22 → 4kbps@crf52,
+  vmaf 96.4→46.2 — high temporal cpx, spatially simple; demo target 18k (crf36, vmaf 86 headroom).
+- **Mux-salvage queued (task #6):** probe-FAILed multi-program muxes (japan, netherlands, spain,
+  hotbird, uk-italy-bskyb, france-astra) carry 3–6 programmes each — `tools/mux_salvage.sh` maps each
+  programme's video ordinal → `real20+` (≤4/mux). Chain /tmp/real3_chain.sh gated on real2 build end
+  → datasets batches of 5 → REAL3_DATASET_OK. Rationale: HGB gains from regime diversity, not row
+  volume; T2MI categories stay skipped (ffmpeg can't demux). Size-gain check coming: model_real8
+  (1664 rows) vs model_all28 (~6800) held-out mae.
+- **Held-out demo on tsduck content DIVERGED (key finding):** real10@30k: base 34.4 kbps, opt
+  79.8→92 (8 iters, growing); real9@18k: base 21.8, opt 44.5→55.6. Bits model systematically
+  OVER-predicts on high-temporal-cpx/low-spatial real content (synthetic cpx≈100 encodes at
+  500-1000kbps@crf22; real9 true ladder 129kbps@crf22) → allocation picks crfs that fit target
+  in-model, reality 2.5×, per-GOP loop re-queries the same biased model → divergence. Features
+  don't separate temporal vs spatial complexity enough for out-of-domain transfer. Mitigations:
+  (a) **in-domain demos DONE** (model_all28, /tmp/real5_chain.log): loop converges downward
+  (real9@18k: 44.5→36.6 kbps over 8 iters; real10@30k: 79.8→65.1) — no divergence, but ends
+  ~2× over target: in-domain model ALSO over-predicts bits on tsduck content; per-GOP loop
+  can't close a systematic bias. (b) **global multiplicative calibration IMPLEMENTED**
+  (GLOBALCAL=1 in run_phase2_loop.sh + --bit-scale in allocate.py: scale=measured/raw-predicted
+  total each iter, full re-allocation; bug fixed: SCALE calc ran under bare python3 w/o joblib
+  → now $PY venv). A/B (/tmp/globcal_chain.log): real9@18k pinned 44.5 kbps (scale 0.9655),
+  real10@30k pinned 79.8 (0.8817) — stops divergence, can't hit target. Root cause of pinning:
+  degenerate allocation (model floor 163kb@crf52 > 68kb target → target unreachable IN-MODEL)
+  picks uniform grid-max crf, but allocate.py clamps offsets to ±max_delta=12 → encoder caps
+  at crf48. FIX 1: degenerate → offsets UNCLAMPED (allocate.py) → iter1 44.5→34.1 real9
+  (actuator saturates ~crf40; 18kb target is below actuator floor at BASE_CRF=36).
+  FIX 2: BASE_CRF-adapted runs (real9@18k→44, real10@30k→42) pinned at SAME floors →
+  **FLOOR DISCOVERY (probe, real9 direct -crf): crf40=94.5, 44=63.5, 48=43.4, 51=34.0,
+  52=34.0 kbps — x264 clamps crf52→51; real9's true crf floor is 34 kbps, NOT the 4 kbps
+  in the old ladder line (that number was wrong). The actuator reaches crf51 exactly
+  (34.1≈34.0). So targets 18k/30k are BELOW the encoder's crf floor → unreachable via
+  crf/QP offsets at any base crf (only VBV/ABR goes lower). All 3 loop variants were
+  chasing an infeasible target: divergence, 2×-over convergence, floor-pinning are one
+  phenomenon. Model floor over-prediction is mild (54 vs 34 kb, 1.6×) and GLOBALCAL
+  corrects it (scale 0.74). Above-floor demos (GLOBALCAL=1, converged to ±3% of target):
+  **2×2 matrix, target-proximity-to-floor decides outcome** (targets only 1.2-1.3× floor):
+  real9@45k (1.3×): held-out mean −8.55, in-domain (all36) −7.96, 3/16 GOPs — LOSS;
+  real10@75k (1.2×): held-out +0.59, in-domain +0.73, 8/16, tail −4..−19 — mean WIN at
+  −6 kbps. In-domain ≈ held-out gap → NOT a model-transfer problem: near floor all GOPs
+  pinned crf46-48, allocation has no dynamic range; baseline 2-pass ABR wins by overshoot
+  (49.4 vs 45k target). Original gate win lives MID-RANGE (2-3× floor) where allocation
+  redistributes between scenes → mid-range demos DONE (real9@100k, real10@150k, BASE_CRF=36,
+  model_all36, GLOBALCAL, /tmp/midrange_chain.log): converged +2% on target; **mean ties**
+  (−1.19 / −0.15 vs 2-pass ABR at matched bitrate), 10/16 GOPs won, **tail loses**
+  (real10: p05 −6.5, p01 −13.1, min −27.4 — starved-GOP signature). Verdict: on real
+  tsduck content at mid-range, learned allocation ≈ 2-pass ABR on mean; needs tail
+  protection. **p05-weight lever FAILED** (P05W=0.5, OBJ=mean, /tmp/p05w_chain.log):
+  real10 tail WORSE (p05 −6.5→−15.5, min −27.4→−25.0, mean −0.28, 12/16 GOPs won) —
+  model protects GOPs it PREDICTS as weak; actual starved GOPs fall outside its p05
+  error (±3.7). **HYBRIDCAL (global scale + per-GOP measured update) FAILED — diverges
+  UP** (real9 114.9→120k, real10 155.4→163.7, scale 1.03→1.17 rising every iter):
+  positive feedback — scale>1 lowers crf → bits up → scale up more (model's flat curve
+  under-reacts to crf steps, multiplicative scale over-compensates). Best-encode selection
+  rescues matched snapshot (real10 +1.2kbps: mean +0.56, 12/16, min −27.4) but loop
+  unstable. Root defect = bits-curve SLOPE → **LINEARCAL** (bits'=a+b·pred per iter,
+  /tmp/lincal_chain.log): stabilizes the loop (real9 118.6, real10 159.7, above target;
+  fits b≈1.03 real10 / a=8859+b·pred real9) but best encode is still iter1.
+  **KEY FINDING (iter8 converged encodes measured vs baselines): the closed loop DEGRADES
+  real content** — real9 iter8 mean 75.36 min 66.50 (base 81.00/71.23, at +18% bitrate);
+  real10 iter8 mean 73.32 min 19.46 (base 80.64/53.23, at +6.5% bitrate). iter1 (pure
+  model allocation) is the best encode in EVERY loop variant: per-GOP updates chase bits
+  parity with the model, not VMAF. CONCLUSION: (1) ship 1-pass pure allocation (iter1) —
+  on real content ≈ ABR mean, 12/16 GOPs won, tail loss; the loop adds nothing there,
+  the synthetic gate win (bd0f31c) stands. (2) Tail lever: per-GOP min-bits floor in
+  allocation (structural), not calibration. (3) Loop objective is bits-parity — the
+  missing design is VMAF-in-the-loop (measure per-GOP VMAF each iter, nudge offsets by
+  measured quality gradient; libvmaf per iter ≈ 30s, feasible).
+  (c) more real corpus (salvage clips) shrinks the gap — confirmed by all36 CV gains.
+  EXPANSION VERDICT (tasks #5/#6 DONE): 36 clips ≈ 8752 rows, model_all36 bits 0.303/
+  vmaf 3.04, held-out ≈ full → expansion generalizes. Demos on real content: mean ties,
+  tail loses to ABR at mid-range; gate win (bd0f31c) stands on synthetic; real-content
+  win needs the measured-bits tail fix.
+- **Salvage outcome (tasks #5/#6):** 11 tsduck categories → real9..real19 (2480 rows; real14
+  legit-short 176) + salvaged multi-program muxes → real31/34/35/36 (sky-UK HD, cpx 76-93) +
+  real21/24/28/30 (japan DVB-T HD ISDB-T mpeg2) + real94/95/96 (sky-italia HD). 26 real clips
+  total. Salvage script lessons: ffprobe csv=p=0 field offsets; 1seg 320x180 passes width≥320
+  and fails decode (filter width≥640 OR ==0: ISDB-T HD probes 0x0, decodes fine); find|head-1
+  picks decode-failing files (iterate all, cap 4/category); history dedup by cat|file|vid
+  (real21/24/25/26 round-4 dupes deleted). japan-nippontv + sky_282E streams mostly corrupt;
+  netherlands/spain-astra/hotbird/france-astra dirs empty; T2MI undemuxable.
+  Retrain: model_all35 (8496 rows: bits 0.31, vmaf 3.15) + model_ho21 (0.321/3.247). real94/95/96
+  turned out content-identical to real34/35/36 (same channels on 10714/12110 transponders) →
+  deleted; clean retrain **model_all36** (9 synth + 27 real, 8752 rows: bits **0.3026**, vmaf
+  **3.038**, p05 3.731) + **model_ho21b** (real21 out: 0.3198/3.1445). Size-gain verdict:
+  all28→all36 CV improved (bits 0.353→0.303, vmaf 3.28→3.04) and held-out ≈ full (ho21b) →
+  expansion generalizes, diversity pays.
 - End-of-run (user-authorized via /do_upora, one-time): git commit + /savework + /usr/local/bin/sn.sh.
 
 

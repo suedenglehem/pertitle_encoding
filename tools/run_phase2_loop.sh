@@ -21,6 +21,11 @@ OBJ=${6:-mean}
 NITER=${7:-8}
 GAIN=${GAIN:-3.0}
 CAP=${CAP:-4.0}
+GLOBALCAL=${GLOBALCAL:-0}   # 1 = global bits calibration + full re-allocation per iter
+HYBRIDCAL=${HYBRIDCAL:-0}   # 1 = global scale applied to per-GOP measured-bits update
+LINEARCAL=${LINEARCAL:-0}   # 1 = per-iter linear bits calibration bits'=a+b*pred (fixes slope)
+VMAGRAD=${VMAGRAD:-0}       # 1 = VMAF-in-the-loop: per-GOP measured quality gradient
+BITSCALE=${BITSCALE:-1.0}   # persistent multiplicative bits calibration
 PRESET=medium
 BASE_CRF=${BASE_CRF:-28}
 TAG=$(basename "$SRC"); TAG="${TAG%.*}"
@@ -69,6 +74,83 @@ print(','.join(str(round(max(-51,min(51,x)),2)) for x in o).replace(',','\\\\,')
     if python3 -I -c "exit(0 if abs($KBPS-$TARGET_KBPS)/$TARGET_KBPS<0.01 else 1)"; then
         echo "bitrate matched within 1%"; break
     fi
+    if [ "$VMAGRAD" = 1 ]; then
+        # VMAF-in-the-loop: measure per-GOP VMAF of THIS encode, move bits from
+        # saturated GOPs (high measured VMAF, marginal value low) to starved ones
+        # (low VMAF, marginal value high), then re-center total bits on target via a
+        # uniform crf shift on model-predicted bits. Quality-directed, not bits-parity.
+        $FF -y -hide_banner -loglevel warning -i "$SRC" -i "$IT" \
+            -lavfi "[0:v][1:v]libvmaf=log_fmt=json:log_path=$W/vmaf_itloop_$TAG.json" -f null -
+        $PY -I - <<EOF
+import json, sys, numpy as np, joblib
+sys.path.insert(0,"$T"); import fvec
+d=json.load(open("$OFFJSON")); offs=d["offsets"]
+fr=json.load(open("$W/vmaf_itloop_$TAG.json"))["frames"]
+vg={}
+for f in fr: vg.setdefault(f["frameNum"]//$GOP,[]).append(f["metrics"]["vmaf"])
+v=[float(np.mean(vg[i])) for i in range(len(offs))]
+vbar=float(np.mean(v))
+GAIN=float("$GAIN"); CAP=float("$CAP")
+u=[max(-CAP,min(CAP,GAIN*(v[i]-vbar)/10.0)) for i in range(len(offs))]
+new=[float(round(max(-51,min(51,offs[i]+u[i])),2)) for i in range(len(offs))]
+# re-center: uniform crf shift so model-predicted total bits hits target
+M=joblib.load("$MODEL")["models"]
+feats=json.load(open("$FEAT"))["gops"]
+def total(shift):
+    crfs=[float("$BASE_CRF")+new[i]+shift for i in range(len(new))]
+    return sum(max(np.exp(M["bits"].predict(np.array([fvec.gop_x(c,g)]))[0])*$GOP,1.0)
+               for c,g in zip(crfs,feats))
+target=float("$TARGET_KBPS")*1000/8*float("$DUR")
+lo,hi=-20.0,20.0
+for _ in range(30):
+    mid=(lo+hi)/2
+    if total(mid)>target: lo=mid
+    else: hi=mid
+sh=(lo+hi)/2
+new=[float(round(max(-51,min(51,off+sh)),2)) for off in new]
+d["offsets"]=new; d["crfs"]=[float("$BASE_CRF")+o for o in new]
+json.dump(d,open("$OFFJSON","w"),indent=1)
+print("vmaf-grad: vbar %.1f shifts"%vbar,[round(x,2) for x in u],"recenter %.2f"%sh)
+EOF
+        continue
+    fi
+    if [ "$GLOBALCAL" = 1 ]; then
+        # global multiplicative calibration: scale = measured total bits / raw model
+        # prediction at the current crfs; re-allocate over scaled curve (fixes systematic
+        # bits over/under-prediction on out-of-domain content; per-GOP loop can't).
+        SCALE=$($PY -I -c "
+import json, sys, numpy as np, joblib
+sys.path.insert(0,'$T'); import fvec
+d=json.load(open('$OFFJSON'))
+M=joblib.load('$MODEL')['models']
+feats=json.load(open('$FEAT'))['gops']
+raw=sum(max(np.exp(M['bits'].predict(np.array([fvec.gop_x(c,g)]))[0])*$GOP,1.0)
+        for c,g in zip(d['crfs'],feats))
+meas=$KBPS*1000/8*$DUR
+print(round(max(0.1,min(10.0,meas/raw)),4))")
+        echo "iter $ITER: global bits scale=$SCALE (measured/raw-predicted)"
+        $PY -I $T/allocate.py "$FEAT" --model "$MODEL" --target-kbps $TARGET_KBPS \
+            --p05-weight $P05W --objective $OBJ --base-crf $BASE_CRF --gop $GOP \
+            --bit-scale $SCALE --out "$OFFJSON" > /dev/null
+        continue
+    fi
+    if [ "$HYBRIDCAL" = 1 ]; then
+        # persistent global scale: per-GOP measured-bits update runs on SCALED model
+        # predictions (fixes systematic bias multiplicatively, keeps per-GOP real
+        # feedback for the distribution — the tail lever GLOBALCAL's re-allocation drops)
+        SCALE=$($PY -I -c "
+import json, sys, numpy as np, joblib
+sys.path.insert(0,'$T'); import fvec
+d=json.load(open('$OFFJSON'))
+M=joblib.load('$MODEL')['models']
+feats=json.load(open('$FEAT'))['gops']
+raw=sum(max(np.exp(M['bits'].predict(np.array([fvec.gop_x(c,g)]))[0])*$GOP,1.0)
+        for c,g in zip(d['crfs'],feats))
+meas=$KBPS*1000/8*$DUR
+print(round(max(0.1,min(10.0,meas/raw)),4))")
+        BITSCALE=$SCALE
+        echo "iter $ITER: hybrid global bits scale=$SCALE (per-GOP update on scaled pred)"
+    fi
     # per-GOP update: move each offset toward its allocated target bits
     $PY -I - <<EOF
 import json, subprocess, os
@@ -92,11 +174,21 @@ M=joblib.load("$MODEL")["models"]
 feats=json.load(open("$FEAT"))["gops"]
 for i,g in enumerate(feats):
     x=np.array([fvec.gop_x(crfs[i],g)])
-    pred[i]=float(max(np.exp(M["bits"].predict(x)[0])*$GOP,1.0))
+    pred[i]=float(max(np.exp(M["bits"].predict(x)[0])*$GOP*$BITSCALE,1.0))
 new=[]
+if "$LINEARCAL" == "1":
+    # per-iter linear calibration bits'=a+b*pred over the (pred_i, real_i) pairs of THIS
+    # encode: fixes systematic scale AND the flat-curve slope defect the multiplicative
+    # scale can't reach (tree models under-react to crf steps on real content).
+    pr=np.array(pred); rr=np.array([real.get(i,pred[i]) for i in range(n)])
+    b,a=np.polyfit(pr,rr,1); b=max(0.05,float(b)); a=max(1.0,float(a))
+    print(f"linear calib: bits' = {a:.0f} + {b:.3f}*pred")
+    cal=a+b*pr
+else:
+    cal=np.array(pred)*float("$BITSCALE")
 for i in range(n):
     r=real.get(i,pred[i])
-    u=float("$GAIN")*np.log2(r/pred[i])   # crf ~6 units per doubling; gain factor
+    u=float("$GAIN")*np.log2(r/max(float(cal[i]),1.0))   # crf ~6 units per doubling; gain factor
     u=max(-float("$CAP"),min(float("$CAP"),u))   # per-GOP step cap: stability
     new.append(float(round(max(-51,min(51,offs[i]+u)),2)))
 d["offsets"]=new
