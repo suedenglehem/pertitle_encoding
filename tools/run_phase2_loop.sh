@@ -25,6 +25,9 @@ GLOBALCAL=${GLOBALCAL:-0}   # 1 = global bits calibration + full re-allocation p
 HYBRIDCAL=${HYBRIDCAL:-0}   # 1 = global scale applied to per-GOP measured-bits update
 LINEARCAL=${LINEARCAL:-0}   # 1 = per-iter linear bits calibration bits'=a+b*pred (fixes slope)
 VMAGRAD=${VMAGRAD:-0}       # 1 = VMAF-in-the-loop: per-GOP measured quality gradient
+FLOOR=${FLOOR:-0.0}         # per-GOP bits floor fraction of equal share (anti-starvation)
+GRIDF=${GRIDF:-22}          # allocation crf grid floor: match model's training grid (18 for in-regime hd model)
+GRIDSTEP=${GRIDSTEP:-1.0}   # crf grid step: 0.5 at high bitrate (1 crf ~6% bits -> integer grid quantizes rate hit)
 BITSCALE=${BITSCALE:-1.0}   # persistent multiplicative bits calibration
 PRESET=medium
 BASE_CRF=${BASE_CRF:-28}
@@ -53,7 +56,8 @@ $PY -I $T/extract_features.py "$SRC" $GOP --out "$FEAT" --stats-log "$W/stats_$T
 echo "== per-GOP closed-loop calibration ($NITER iters)"
 # initial allocation at base crf
 $PY -I $T/allocate.py "$FEAT" --model "$MODEL" --target-kbps $TARGET_KBPS \
-    --p05-weight $P05W --objective $OBJ --base-crf $BASE_CRF --gop $GOP --out "$OFFJSON" > /dev/null
+    --p05-weight $P05W --objective $OBJ --base-crf $BASE_CRF --gop $GOP \
+    --floor-frac $FLOOR --grid-floor $GRIDF --grid-step $GRIDSTEP --out "$OFFJSON" > /dev/null
 BEST_DIFF=1e9
 for ITER in $(seq 1 $NITER); do
     OFF=$(python3 -I -c "
@@ -71,7 +75,7 @@ print(','.join(str(round(max(-51,min(51,x)),2)) for x in o).replace(',','\\\\,')
         BEST_DIFF=$(python3 -I -c "print(abs($KBPS-$TARGET_KBPS))")
         cp "$IT" "$OPT"
     fi
-    if python3 -I -c "exit(0 if abs($KBPS-$TARGET_KBPS)/$TARGET_KBPS<0.01 else 1)"; then
+    if [ "$VMAGRAD" != 1 ] && python3 -I -c "exit(0 if abs($KBPS-$TARGET_KBPS)/$TARGET_KBPS<0.01 else 1)"; then
         echo "bitrate matched within 1%"; break
     fi
     if [ "$VMAGRAD" = 1 ]; then
@@ -131,6 +135,7 @@ print(round(max(0.1,min(10.0,meas/raw)),4))")
         echo "iter $ITER: global bits scale=$SCALE (measured/raw-predicted)"
         $PY -I $T/allocate.py "$FEAT" --model "$MODEL" --target-kbps $TARGET_KBPS \
             --p05-weight $P05W --objective $OBJ --base-crf $BASE_CRF --gop $GOP \
+            --floor-frac $FLOOR --grid-floor $GRIDF --grid-step $GRIDSTEP \
             --bit-scale $SCALE --out "$OFFJSON" > /dev/null
         continue
     fi

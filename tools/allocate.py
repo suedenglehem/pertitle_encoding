@@ -21,7 +21,6 @@ import numpy as np
 
 import fvec
 COLS = fvec.COLS
-GRID = list(np.arange(22.0, 52.5, 1.0))  # match training grid floor: model flat-extrapolates below crf22
 
 
 def main():
@@ -40,6 +39,18 @@ def main():
     ap.add_argument("--bit-scale", type=float, default=1.0,
                     help="multiply predicted bits by this factor (global closed-loop "
                          "calibration: measured/predicted from a prior encode)")
+    ap.add_argument("--grid-step", type=float, default=1.0,
+                    help="crf grid step; 0.5+ needed at high bitrate where 1 crf ~6%% "
+                         "of bits — integer grid quantizes the total-rate hit (surplus "
+                         "plateau) and cannot land between grid points")
+    ap.add_argument("--grid-floor", type=float, default=22.0,
+                    help="crf grid floor for allocation: match the model's training "
+                         "grid floor (model flat-extrapolates below it); in-regime "
+                         "1080p models train from crf18-20")
+    ap.add_argument("--floor-frac", type=float, default=0.0,
+                    help="anti-starvation: per-GOP bits floor = frac * (target/n); "
+                         "GOPs picked below the floor are forced up to its lowest-quality "
+                         "grid point (structural tail protection, model-independent)")
     ap.add_argument("--out", default="/dd2/andrei/pertitle/phase1/offsets_model.json")
     a = ap.parse_args()
 
@@ -48,11 +59,12 @@ def main():
     gops = sorted(feats["gops"], key=lambda g: g["gop"])
     nframes = feats["frames"]
 
-    X = np.array([fvec.gop_x(c, g) for g in gops for c in GRID], dtype=np.float64)
+    grid = list(np.arange(a.grid_floor, 52.5, a.grid_step))
+    X = np.array([fvec.gop_x(c, g) for g in gops for c in grid], dtype=np.float64)
     pb = bundle["models"]["bits"].predict(X)
     pv = bundle["models"]["vmaf"].predict(X)
     pp = bundle["models"]["p05"].predict(X)
-    n, m = len(gops), len(GRID)
+    n, m = len(gops), len(grid)
     bits = np.exp(pb).reshape(n, m) * a.gop          # bits per GOP at each crf
     vmaf = pv.reshape(n, m) + a.p05_weight * pp.reshape(n, m)
     if a.objective == "log":
@@ -64,10 +76,17 @@ def main():
     bits *= a.bit_scale
 
     target_bits = a.target_kbps * 1000.0 / 8.0 * (nframes / a.fps)
+    floor = a.floor_frac * target_bits / n if a.floor_frac > 0 else 0.0
 
     def total(lam):
         s = vmaf - lam * bits
         pick = np.argmax(s, axis=1)
+        if floor > 0.0:
+            # clamp each GOP's contribution at the anti-starvation floor: a GOP the
+            # lambda optimum starves below the floor is forced to the highest crf
+            # (cheapest) that still meets it — monotone, bisection stays valid.
+            contrib = np.maximum(bits[np.arange(n), pick], floor)
+            return contrib.sum(), pick
         return bits[np.arange(n), pick].sum(), pick
 
     lo, hi = 0.0, 1e-2
@@ -90,7 +109,7 @@ def main():
     lam = (lo + hi) / 2
     tb, pick = total(lam)
 
-    crfs = [GRID[p] for p in pick]
+    crfs = [grid[p] for p in pick]
     if degenerate:
         # target unreachable in-model: allow offsets to reach the grid edge (base_crf
         # ±16 → crf 20..52). The loop's per-iter CAP limits motion; GLOBALCAL's scale

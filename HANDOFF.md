@@ -411,3 +411,74 @@ x264-scale offsets (±25) overshoot ~16× in x265 QP space; scale ×0.5 for cros
 ## Dispatcher
 Workers online: ak, tr4-secondary (i7 offline). No jobs submitted (pertitle has no git commits → dispatch_submit
 requires base_commit; commit prd+tools first if delegation is wanted).
+
+## REGIME PIVOT (2026-12-07, user): 1080p+/4K, source 2-30 Mbps, encode 2-8 Mbps
+User: "low bitrates - i don't care a fig". Product regime = >720p encodes at 2-8 Mbps.
+Low-bitrate floor/loop matrix closed: floor-0.5+GLOBALCAL real9@100k 105.1kb mean -1.19;
+floor-0.8 real10@150k 139.2kb mean -2.01 — loop still loses at matched rate on real content
+(iter1 pure allocation remains the best encode; ship that).
+Sources: fass 1080p files are 0.5 Mbps (too compressed — re-encoding at 2-8M is a no-op).
+In-regime sources: tsduck HD originals (france-dvbt2-uhd HEVC 2160p50, uk-freeview 546 h264
+1080p25 38.7Mbps mux, usa-atsc mpeg2 1080i) -> tools/gen_hd.sh -> phase1/hd1..hd4.mp4
+(hd1 UHD has HEVC decode errors — bonus only). Sky UK/IT muxes are SD/encrypted — dropped.
+t_drive CIFS share mounted /mnt/xtra (user's films/TV/MXF masters): tools/gen_share.sh ->
+sh1..sh8.mp4 (Aquarela doc, Anora HEVC, Flodder grain, Mr.Nobody WEB-DL, Dexter, 2 JPEG2000
+MXF 1998x1080, Enemy). sh6/sh7 MXF decode: check.
+crf ladder on hd2 (1080p25 broadcast): crf20=6.9M 22=5.2M 24=4.0M 26=3.0M 28=2.35M 30=1.84M
+-> in-regime band crf 20-28; dataset grid 18-36 (tools/build_hd.sh, 12 clips x 10 crfs).
+allocate.py: --grid-floor added (default 22; use 18 for hd model — model flat-extrapolates
+below training grid). run_phase2_loop.sh: GRIDF env passed to allocate.
+NEXT: build_hd.sh -> train.py dataset/real*.jsonl + hd*/sh*.jsonl -> model_hd -> demo
+1-pass allocation (iter1, GRIDF=18, GLOBALCAL) vs 2-pass ABR at 2000/4000/8000 kbps on
+held-out hd/sh clips. 1-pass is also 2x encode speed at these rates.
+
+## STOP-STATE (2026-12-07 end-of-session)
+model_hd TRAINED (models/model_hd.joblib; CV: bits 0.191, vmaf 1.17, p05 1.89; 8 clips
+hd1-4+sh1-3+sh5, sh4 HELD OUT). Speed sh4@4M: 1-pass 9.8s vs 2-pass 12.4s (1.26x).
+HEADLINE sh4@4000k held-out, bitrate-matched (4028 vs 4039 kbps): mean +0.16, p05 +0.76,
+p01 +0.69, min +0.99, 8/16 GOPs — 1-pass learned allocation BEATS 2-pass ABR in regime.
+2000k/8000k DONE (hd_tail chain, log /tmp/hd_tail.log). FULL MATRIX sh4 held-out vs 2-pass ABR:
+  2000k: 2027.8 vs 2054.4 kbps | mean +0.11 p05 +0.65 p01 +0.86 min +0.35 | 8/16
+  4000k: 4028.0 vs 4038.9 kbps | mean +0.16 p05 +0.76 p01 +0.69 min +0.99 | 8/16
+  8000k: 8197.0 vs 8064.9 kbps (+1.6% OVER target — win partly from surplus) | mean +0.12
+  p05 +0.67 p01 +0.95 min +1.80. -> 1-pass allocation wins all metrics at 2&4 Mbps matched;
+  at 8 Mbps wins with surplus (fix: GLOBALCAL iters converge to 8197 from 9217 — needs more
+  iters at high rate, or lower BASE_CRF). 1-pass 1.26x faster (sh4@4M: 9.8s vs 12.4s).
+model_hd9 trained (9 clips +sh8; CV vmaf 1.17). sh9-11 (Dragnet/Dreamscape/Aphrodite) building.
+GRID-FIX (allocate.py --grid-step; GRIDSTEP env): 1 crf ~6% bits at high rate -> integer grid
+quantizes rate hit. FINAL MATRIX sh4 vs 2-pass ABR (best-proximity encodes):
+  2M:  2027.8 vs 2054.4 kbps (-27) | mean +0.11 p05 +0.65 p01 +0.86 min +0.35
+  4M:  4028.0 vs 4038.9 kbps (-11) | mean +0.16 p05 +0.76 p01 +0.69 min +0.99
+  8M:  7720.3 vs 8064.9 kbps (-345, -4.3%) | mean +0.03 p05 +0.26 p01 +0.60 min +1.24
+  (8M via per-GOP bits-parity loop NITER=8 GRIDSTEP=0.5 model_hd12; GLOBALCAL plateaus at
+  fixed-point 8366 — scaled-curve target crossing == measured; per-GOP loop breaks it.)
+model_hd12 trained (12 clips, CV vmaf 1.1377 p05 1.78).
+FIXED-CRF 1-PASS COMPARISON (sh4, Task #9): fixed crf ladder crf18=9271k 20=6277 22=3916 24=2549
+26=1802 28=1340. Fixed vs optimizer (delta=fixed-opt at fixed's rate): crf18@9271 vs opt@8197:
+fixed mean +0.17 with +13% bitrate surplus; crf22@3916 vs opt@4028: mean +0.00 min +0.76 at
+-2.8% bitrate; crf26@1802 vs opt@2028: fixed mean -0.37 at -11% bitrate. Bitrate-slope
+normalized: opt beats fixed-crf at matched rate by ~+0.1 (2M) ~+0.1 (4M) ~+0.6-0.9 (8M).
+CAVEAT: sh4 is clean WEB-DL comedy (VMAF 94-97, low GOP spread) -> allocation headroom small;
+2-pass ABR loses to fixed crf on this clip (96.35@4039 vs 96.51@3916). Allocation wins where
+inter-GOP marginal value spreads (action/grain content) -> rerun on sh9-11 when built.
+MXF undecodable (jpeg2000), Sky muxes SD — dropped. Share /mnt/xtra mounted (remount if gone;
+sudo password in HANDOFF history: use ! prefix).
+NEXT: retrain model_hd12 (sh9-11), more held-out demos (2-3 clips), h265/GPU codec phases (PRD).
+
+## MULTI-FILE MATRIX (2026-12-07, user: "compare on more than one file, at least 5")
+Held-out @4M vs 2-pass ABR (model_hd9, clips unseen in training; log /tmp/hd_heldout.log):
+  sh9 (Dragnet grain): 4181.6 vs 4047.7 (+134) | mean -0.50 p05 -3.53 min -3.49  -> LOSS, domain gap
+  sh10 (Dreamscape):   4231.6 vs 4030.0 (+202) | mean +0.03 p05 -0.34 min -1.36
+  sh11 (Aphrodite):    4160.6 vs 4026.4 (+134) | mean +0.14 p05 -0.46 min -1.37
+In-domain reruns with model_hd12 (log /tmp/hd_hd12.log): sh9 4090.6 (+43) mean -0.09 min -2.58
+(grain loss narrows vs model_hd9; plateau surplus = 0.5-grid quantization at 4M: 0.5crf ~3% bits);
+sh10/sh11 in flight. MULTI chain (/tmp/multi.log): sh1,sh2,sh3,hd2 @4M optimizer(model_hd12)
+vs 2-pass baseline + fixed-crf ladder crf20-28 nearest-4M -> >=7-file matrix. FIXCMP (gate bug:
+grepped empty task-output file; relaunched on /tmp/hd_hd12.log — log /tmp/fixcmp2.log):
+opt-vs-fixed deltas = fixed−opt. FINAL MATRIX (README) 8 clips vs 2-pass: sh4 +0.16, sh3 +0.25
+(min +2.61), hd2 +0.16, sh10 +0.08, sh1 +0.01, sh11 −0.06, sh9 −0.09, sh2 −0.23 (grid-floor
+undershoot: clean clip can't spend 4M above crf-18 model floor -> 3139k). vs fixed-crf: opt wins
+mean 5/8, ties sh4; fixed edges opt on sh10 (+0.10 mean, +3.2% bits) and sh9 (+0.90 mean,
++4.57 min, +9.7% bits); sh11 fixed crf26=2685k (−33% rate) loses −1.04 mean. Fixed nearest-4M
+lands −43%..+29% off rate; opt lands ±3.4% on 7/8. FIXcmp numbers: sh9 crf26=4486k crf28=3357k;
+sh11 crf26=2685k. DONE — matrix closed, README updated, next: commit+push, savework, sn.sh.
