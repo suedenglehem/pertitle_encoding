@@ -91,3 +91,40 @@ Caveats:
 - Mean objective trades tail (p05/min) for mean; `--p05-weight` protects tail.
 - VMAF on clean 1080p content saturates (94–98): margins are small there; allocation's headroom
   grows with inter-GOP marginal-value spread (action/grain/scene-cut content).
+
+## Scores — h265 (libx265), same in-regime 12-clip corpus
+
+Actuator: `qp_probe` ROI side data → libx265 `quantOffsets` per-GOP (verified monotone).
+Corpus `dataset265/*.jsonl` (12 clips, crf 18–36, 2080 rows), model `models/model_x265.joblib`
+(CV mae: bits 0.2291 log-domain, vmaf 1.00, p05 1.39). Baseline = x265 2-pass ABR at target.
+Loop matched 4 Mbps within 1% in 2 iterations.
+
+### Optimizer vs x265 2-pass ABR @4 Mbps
+
+| Clip | kbps (opt vs base) | mean | p05 | p01 | min | GOP wins |
+|---|---|---|---|---|---|---|
+| sh4 (held-out) | 4011.0 vs 4038.9 (−0.7%) | +1.07 | +1.84 | +1.56 | +2.27 | 13/16 |
+| sh3 (scene cuts) | 3979.4 vs 4024.2 (−1.1%) | +2.08 | +4.68 | +4.00 | +3.68 | 16/16 |
+
+h265 wins are larger than h264 (x264 sh4 @4M: mean +0.16): x265's rate control spends more
+uniformly across GOPs, so per-GOP allocation recovers more. Scene-cut content (sh3) shows the
+pattern the optimizer targets — every GOP beats baseline at lower total rate.
+
+## Scores — NVENC h265 (hevc_nvenc)
+
+Actuator: `qp_probe` → `AV_FRAME_DATA_REGIONS_OF_INTEREST` → nvenc.c `pic_params.qpDeltaMap`
+(CTU=32 grid, delta-QP mode). Working after 4 ffmpeg fixes (branch `qpmap-qp-probe`).
+`hevc_nvenc` has no `-crf` knob — constqp via `-qp`, preset p4. Baseline = NVENC 1-pass VBR
+at target (no 2-pass on NVENC). Corpus `dataset_nvenc/` (13 clips, `-qp` 18–36, 2080 rows) + model
+`models/model_nvenc.joblib` (CV mae: bits 0.221 log-domain, vmaf 0.99, p05 1.61).
+
+### Optimizer vs NVENC 1-pass VBR @4 Mbps
+
+| Clip | kbps (opt vs base) | mean | p05 | p01 | min |
+|---|---|---|---|---|---|
+| sh4 | 4067.1 vs 4043.7 (+0.6%) | +0.06 | +0.14 | +0.12 | +0.32 |
+| sh3 | 4233.0 vs 4277.0 (−1.0%) | +0.07 | +0.10 | +1.49 | +1.38 |
+
+All quality metrics positive on both clips; sh3 wins at lower rate. Smaller margins than x265:
+NVENC's VBR baseline locks rate well on saturated content (VMAF 94–97 → thin redistribution
+headroom); the tail (p01 +1.49 on sh3) is the allocation's signature.

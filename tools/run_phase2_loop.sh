@@ -30,10 +30,14 @@ GRIDF=${GRIDF:-22}          # allocation crf grid floor: match model's training 
 GRIDSTEP=${GRIDSTEP:-1.0}   # crf grid step: 0.5 at high bitrate (1 crf ~6% bits -> integer grid quantizes rate hit)
 BITSCALE=${BITSCALE:-1.0}   # persistent multiplicative bits calibration
 PRESET=medium
+CODEC=${CODEC:-libx264}   # libx265 for the h265 phase (qp_probe ROI -> libx265 quantOffsets)
+# NVENC ignores -crf (hevc_nvenc has no crf private option); its constqp knob is -qp.
+CRFOPT="-crf"
+if [[ "$CODEC" == *nvenc* ]]; then CRFOPT="-qp"; PRESET=p4; fi
 BASE_CRF=${BASE_CRF:-28}
 TAG=$(basename "$SRC"); TAG="${TAG%.*}"
 MTAG=$(basename "$MODEL" .joblib)
-BASE=$W/base_${TAG}_${TARGET_KBPS}.mp4; OPT=$W/optloop_${MTAG}_${TAG}_w${P05W}_${OBJ}_${TARGET_KBPS}.mp4
+BASE=$W/base_${TAG}_${TARGET_KBPS}_${CODEC}.mp4; OPT=$W/optloop_${MTAG}_${TAG}_w${P05W}_${OBJ}_${TARGET_KBPS}_${CODEC}.mp4
 VB=$W/vmaf_base_${TAG}_${TARGET_KBPS}.json; VO=$W/vmaf_loop_${MTAG}_${TAG}_w${P05W}_${OBJ}_${TARGET_KBPS}.json
 FEAT=$W/features_$TAG.json
 OFFJSON=$W/offsets_loop_${TAG}_w${P05W}_${OBJ}.json
@@ -41,11 +45,18 @@ OFFJSON=$W/offsets_loop_${TAG}_w${P05W}_${OBJ}.json
 cd "$W"
 
 if [ ! -f "$BASE" ] || [ ! -f "$VB" ]; then
-    echo "== baseline: x264 2-pass ABR ${TARGET_KBPS}k on $TAG"
-    $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v libx264 -preset "$PRESET" \
-        -b:v ${TARGET_KBPS}k -pass 1 -an -f null /dev/null
-    $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v libx264 -preset "$PRESET" \
-        -b:v ${TARGET_KBPS}k -pass 2 -an "$BASE"
+    if [[ "$CODEC" == *nvenc* ]]; then
+        # NVENC has no 2-pass: baseline = plain single-pass VBR at target rate
+        echo "== baseline: $CODEC 1-pass VBR ${TARGET_KBPS}k on $TAG"
+        $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v $CODEC -preset "$PRESET" \
+            -rc vbr -b:v ${TARGET_KBPS}k -an "$BASE"
+    else
+        echo "== baseline: $CODEC 2-pass ABR ${TARGET_KBPS}k on $TAG"
+        $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v $CODEC -preset "$PRESET" \
+            -b:v ${TARGET_KBPS}k -pass 1 -an -f null /dev/null
+        $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v $CODEC -preset "$PRESET" \
+            -b:v ${TARGET_KBPS}k -pass 2 -an "$BASE"
+    fi
     $FF -y -hide_banner -loglevel warning -i "$SRC" -i "$BASE" \
         -lavfi "[0:v][1:v]libvmaf=log_fmt=json:log_path=$VB" -f null -
 fi
@@ -65,8 +76,8 @@ import json
 o=json.load(open('$OFFJSON'))['offsets']
 print(','.join(str(round(max(-51,min(51,x)),2)) for x in o).replace(',','\\\\,'))")
     IT=$W/optloop_${TAG}_it$ITER.mp4
-    $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v libx264 -preset "$PRESET" \
-        -crf $BASE_CRF -vf "qp_probe=gop=$GOP:offsets=$OFF" -an "$IT"
+    $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v $CODEC -preset "$PRESET" \
+        $CRFOPT $BASE_CRF -vf "qp_probe=gop=$GOP:offsets=$OFF" -an "$IT"
     BITS=$($FP -v quiet -show_entries format=size -of csv=p=0 "$IT")
     DUR=$($FP -v quiet -show_entries format=duration -of csv=p=0 "$IT")
     KBPS=$(python3 -I -c "print(round($BITS*8/$DUR/1000,1))")

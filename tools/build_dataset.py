@@ -51,6 +51,8 @@ def main():
     ap.add_argument("--gop", type=int, default=48)
     ap.add_argument("--crfs", default="22,24,26,28,30,32,34,36,38,40")
     ap.add_argument("--preset", default="medium")
+    ap.add_argument("--codec", default="libx264",
+                    help="encoder codec (libx264; libx265 for the h265 corpus)")
     ap.add_argument("--outdir", default="/dd2/andrei/pertitle/dataset")
     a = ap.parse_args()
 
@@ -73,8 +75,10 @@ def main():
         enc = f"{work}/enc_crf{crf}.mp4"
         vmaf = f"{work}/vmaf_crf{crf}.json"
         print(f"[{a.tag}] crf={crf}: encode", flush=True)
+        # NVENC has no -crf private option; its constqp knob is -qp.
+        crfarg = ["-qp", str(crf)] if "nvenc" in a.codec else ["-crf", str(crf)]
         run([FF, "-y", "-hide_banner", "-loglevel", "warning", "-i", a.clip,
-             "-c:v", "libx264", "-preset", a.preset, "-crf", str(crf),
+             "-c:v", a.codec, "-preset", a.preset, *crfarg,
              "-an", enc])
         print(f"[{a.tag}] crf={crf}: vmaf", flush=True)
         run([FF, "-y", "-hide_banner", "-loglevel", "warning", "-i", a.clip,

@@ -482,3 +482,52 @@ mean 5/8, ties sh4; fixed edges opt on sh10 (+0.10 mean, +3.2% bits) and sh9 (+0
 +4.57 min, +9.7% bits); sh11 fixed crf26=2685k (−33% rate) loses −1.04 mean. Fixed nearest-4M
 lands −43%..+29% off rate; opt lands ±3.4% on 7/8. FIXcmp numbers: sh9 crf26=4486k crf28=3357k;
 sh11 crf26=2685k. DONE — matrix closed, README updated, next: commit+push, savework, sn.sh.
+
+BACKLOG (user ideas 2026-12-07, NEXT ROUND, do not start now):
+1. VCA-based CBR: VCA per-GOP complexity -> model -> per-GOP QP schedule (qpfile for
+   x264/x265, qpDeltaMap for NVENC) = content-aware CBR: exact rate, quality equalized,
+   buffer-stable, scene-cut-aware intra scheduling. vca_cuda is GPU-fast, bit-exact verified.
+2. Complexity-driven codec parameter switching: profile/rd-level mid-stream switching is
+   API-BLOCKED (profile fixed at encoder open; me/subme/rd-level not reconfigurable).
+   Feasible: (a) per-GOP psy-rd/aq-strength/qcomp via x264_encoder_reconfig patch;
+   (b) segment-level (scene-keyed) profile/preset/tune switching via multi-encode+concat.
+3. CBR quality problem is encoder-side first, MUX-side mostly (user, 2026-12-07): ffmpeg mpegts
+   video PES interleave bursts (interleave pkt ~7/8 muxrate) + null-packet padding + PCR pacing
+   -> decoder buffer oscillates -> encoder VBV QP pumping. Content-aware CBR must schedule against
+   mux-paced arrival, not per-frame. (tsduck corpus = this broadcast world; our strict-CBR test
+   showed x264 underspends -32%.)
+4. A/V drift on long encodes, MUX-side (user, 2026-12-07, 2026-12-08): observed often on
+   long-time encodings. Suspect: timestamp/PCR arithmetic over long runs (27MHz clock wrap,
+   33-bit PTS), audio sample-rate vs muxrate drift accumulation, PCR pacing vs PES interleave
+   (same mux pacing machinery as item 3), re-timestamping in mpegts muxer. Investigate with a
+   long (hours) encode + tsduck PCR/PTS analysis, not a short clip. NEXT ROUND.
+
+NVENC h265 ACTUATOR — WORKING (2026-12-08, user's top priority):
+Root cause of "driver ignores qpDeltaMap" was FOUR ffmpeg bugs, not the driver:
+1. ctx->qpmap (nvenc.h flag) was NEVER SET anywhere -> entire QP-map path (qpMapMode,
+   qpDeltaMap submission) gated off. Fix: set it in nvenc_setup_encoder for H264/HEVC/AV1.
+2. qpDeltaMapSize never set (earlier fix, size 0 seen by driver).
+3. HEVC map granularity: per-CTB with driver CTB=32 (NOT 64; 64-grid -> driver rejects with
+   NV_ENC_ERR_NOT_ENOUGH_BUFFER). The installed nvEncodeAPI header has no ctuSize field.
+4. qpDeltaMapSize must be a multiple of 4 (FFALIGN) -> else NOT_ENOUGH_BUFFER (14).
+NOTE: ffmpeg_g resolves libs from /usr/local via DT_RPATH (LD_LIBRARY_PATH ignored) ->
+after any rebuild run `sudo make install -j 32` before smoke tests.
+Verified on sh4 (1080p, 30s), hevc_nvenc:
+- constqp -qp 28: off 0 -> 930.3 kbps VMAF 94.13; off -4 -> 1459.4 kbps VMAF 95.70;
+  off +4 -> 560.5 kbps. Monotone, map applied.
+- vbr -b:v 2000k: off 0 -> 1997.7 kbps VMAF 96.38; off -4 -> 1980.9 kbps VMAF 96.43.
+  Rate stays on target (RC compensates) = redistribution actuator, exactly what CBR needs.
+NEXT: NVENC corpus (hevc_nvenc crf-grid dataset) + model -> per-GOP loop demo on NVENC.
+NVENC CORPUS FIX (2026-12-08): hevc_nvenc has NO -crf private option — ffmpeg silently
+ignores it and the encoder runs default VBR 2M. First dataset_nvenc corpus + model_nvenc
+were garbage (all encodes pinned ~2000 kbps, flat crf->bits curve). Fix: build_dataset.py
+uses -qp for *nvenc* codecs; run_phase2_loop.sh sets CRFOPT=-qp + PRESET=p4 for nvenc.
+Corpus rebuild (13 clips, -qp 18..36) + retrain + rerun demos in /tmp/nvenc_fix.log.
+NVENC DEMO PASSED (2026-12-08, Task #14): model_nvenc CV mae bits 0.221, vmaf 0.99, p05 1.61.
+vs NVENC 1-pass VBR @4M: sh4 4067 vs 4044 kbps, mean +0.06, p05 +0.14, min +0.32;
+sh3 4233 vs 4277 (−1.0%), mean +0.07, p01 +1.49, min +1.38. All metrics positive; tail win
+on scene-cut content. Smaller than x265 margins (VBR baseline locks rate; clips saturate VMAF).
+x265 corpus: DONE (12 clips, 2080 rows, dataset265/). model_x265 (CV mae bits 0.2291,
+vmaf 1.0, p05 1.39). Task #12 demo PASSED, big margins vs x265 2-pass ABR @4M:
+sh4 4011 vs 4039 kbps, mean +1.07, p05 +1.84, min +2.27, 13/16 GOP wins;
+sh3 3979 vs 4024, mean +2.08, p05 +4.68, min +3.68, 16/16 GOP wins.

@@ -7,3 +7,4 @@ phase1/*.mp4
 phase1/*.json
 phase1/*.mkv
 phase1/*.stats
+dataset*/_*/
