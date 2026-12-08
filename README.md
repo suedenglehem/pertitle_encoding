@@ -342,4 +342,5 @@ What ffmpeg fundamentally can't do here: close the loop — the encoder paces
 against its own VBV model and never sees mux arrival. True content-aware CBR
 would need mux-paced feedback into rate control (or a scheduler that co-designs
 encoder VBV and null pacing), which is why this stays a bounded-margin product,
-not a broadcast multiplexer.
+not a broadcast multiplexer. That surgery is explicitly parked — user decision
+2026-12-08: a separate project, much later.

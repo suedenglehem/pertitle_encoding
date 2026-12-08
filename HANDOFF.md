@@ -491,6 +491,7 @@ BACKLOG (user ideas 2026-12-07, NEXT ROUND, do not start now):
    API-BLOCKED (profile fixed at encoder open; me/subme/rd-level not reconfigurable).
    Feasible: (a) per-GOP psy-rd/aq-strength/qcomp via x264_encoder_reconfig patch;
    (b) segment-level (scene-keyed) profile/preset/tune switching via multi-encode+concat.
+       -> DONE 2026-12-08, NEGATIVE (see SEGMENT-SWITCH block below).
 3. CBR quality problem is encoder-side first, MUX-side mostly (user, 2026-12-07): ffmpeg mpegts
    video PES interleave bursts (interleave pkt ~7/8 muxrate) + null-packet padding + PCR pacing
    -> decoder buffer oscillates -> encoder VBV QP pumping. Content-aware CBR must schedule against
@@ -501,6 +502,20 @@ BACKLOG (user ideas 2026-12-07, NEXT ROUND, do not start now):
    33-bit PTS), audio sample-rate vs muxrate drift accumulation, PCR pacing vs PES interleave
    (same mux pacing machinery as item 3), re-timestamping in mpegts muxer. Investigate with a
    long (hours) encode + tsduck PCR/PTS analysis, not a short clip. NEXT ROUND.
+
+SEGMENT-SWITCH (backlog 2b) — NEGATIVE (2026-12-08, tools/segswitch_demo.sh, untracked):
+scene-keyed multi-encode+concat, per-segment x264 preset from ydif terciles (medium/fast/
+veryfast), same -b:v 4000k per segment. sh4 (clean control): VMAF mean 96.18->95.20 (-1.0),
+min 91.4->83.1, enc 8.3s->25.9s (3.1x), at -8% rate -> loses every axis; per-cut keyframes +
+short-segment ABR overhead dominate any preset-placement gain. sh3 arm VOID (sw.mp4 corrupt:
+VMAF ~10 from frame 0, 749/750 frames, +21% rate) — harness since fixed (-nostdin: ffmpeg ate
+the TSV stdin in the while-read loop) but sh4 settles it. NOT committed (user: "commit and push
+if it wins"). #2b CLOSED.
+NEXT (user 2026-12-08, later; queued, do not start unasked):
+1. Big README rewrite: all rate-control cases — VBR (default) / CVBR (--maxrate-kbps
+   --bufsize-kbits) / strict CBR (--muxrate + margin rules + guard) / optimizer usage per codec.
+2. Extend encode range: >=2048p (4K) sources 10-100 Mbps -> 720p outputs 1-3 Mbps. Implies
+   model retrain (features after downscale shift out of the trained >720p 2-8 Mbps regime).
 
 NVENC h265 ACTUATOR — WORKING (2026-12-08, user's top priority):
 Root cause of "driver ignores qpDeltaMap" was FOUR ffmpeg bugs, not the driver:
@@ -716,6 +731,8 @@ margin: osc ~280-300kB (product path --maxrate-kbps 4000 --bufsize-kbits 2000
 --muxrate 4100: 301kB). Verdict: muxer paces by estimate not clock, encoder
 never sees mux arrival = no feedback loop; product stance = bounded-margin
 CBR, documented in README. User called it "a very hard one" — agreed, and the
-hard part is quantized above. Backlog #4 (A/V drift long-encode) was started
-40min source, STOPPED by user this turn (still open); #2b segment-level
-param switching = next.
+hard part is quantized above. DECISION (user 2026-12-08): closing that loop
+(rate-control surgery / mux-paced feedback) is PARKED — separate project, much
+later; do NOT propose it in backlog rounds. Backlog #4 (A/V drift long-encode)
+was started 40min source, STOPPED by user this turn (still open); #2b
+segment-level param switching = next.
