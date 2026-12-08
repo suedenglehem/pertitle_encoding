@@ -602,5 +602,24 @@ AV1 kappa=7.0 (1.1%/unit actuator vs 7.6%/unit crf), others 1.0. One-pass AV1 de
 sh4 3762.5 vs 4123.3 (−8.7%) mean +0.23 min +3.70 13/16; sh3 3493.5 vs 4357.2 (−19.9%)
 mean +0.42 p05 +1.27 14/16 — all metrics beat 2-pass ABR. Landing rate = model total-bias
 (−6%..−13%); loop closes to 1% when needed. README subsection added.
-NEXT unfinished: MVP gaps — CBR/VBV controller, scene-cut-aware GOP boundaries,
-model-unavailable/CPU fallback tests, strict mode, media-correctness sweep (see PRD §21).
+CBR/VBV MODE (2026-12-08, Task #21): tools/vbv.py = leaky-bucket simulation at GOP
+boundaries (B_i = B_{i-1} + target·gop/fps − bits_i, 0≤B≤bufsize) + offset repair
+(overfull->lower QP, underflow->raise QP; integer-snap when kappa!=1; signs were
+inverted in the first version -> runaway, fixed). optimize.sh CBR mode
+(--maxrate-kbps/--bufsize-kbits): encode with -b:v target + maxrate/bufsize, offsets
+zero-meaned (level = encoder's, offsets = shape). run_phase2_loop.sh: MAXRATE env ->
+ABR+VBV encodes, zero-mean offsets, b:v calibration loop (BVK).
+CONTROL FINDINGS (measured, x264 @4M): per-GOP measured-bits loop plateaus ~3050
+(VBV couples GOPs, per-GOP targets non-stationary); crf GLOBALCAL plateaus ~3400
+(model curve VBV-blind); x264 1-pass VBV pins average at 81%/89%/94% of maxrate for
+1s/2s/4s buffers, b:v saturates under tight VBV (b:v 8000k @1s buffer -> 3270 = same
+as 4000k). Correct CBR controller: maxrate 1.12x target + bufsize 2.24x + b:v
+calibration (2-3 iters) + zero-mean learned offsets.
+RESULTS vs 2-pass ABR+VBV baselines (base_sh*_4000_libx264_cbr): sh4 loop 3986.9
+(−0.3% of target) vs 3902.2, mean +0.11 p05 +0.16 p01 +0.59 min +1.10, 10/16 GOP
+wins, peak 41.0 vs 52.1 Mbps; sh3 loop 3995.4 (−0.1%) vs 3903.4, mean +0.55 p05
++1.06 p01 +0.89 min +1.96, 13/16, peak 34.7 vs 41.4. One-pass CBR: sh4 3223.2,
+sh3 3290.1 — VBV-clean (0 residual violations, 0 encoder warnings), ~81% landing
+(conservative pin side). README CBR section added.
+NEXT unfinished: MVP gaps — scene-cut-aware GOP boundaries, model-unavailable/CPU
+fallback tests, strict mode, media-correctness sweep (see PRD §21).

@@ -173,3 +173,42 @@ No measurement, no iterations: every quality metric beats the 2-pass baseline at
 rate. The landing rate is bounded by the model's total-bits bias (−6%…−13% vs target here);
 when the rate must hit target within 1%, run the closed-loop `run_phase2_loop.sh` — the
 one-pass allocation is its initial condition.
+
+## CBR/VBV mode (x264) — encoder locks level, learned allocation shapes
+
+`optimize.sh SRC --codec libx264 --target-kbps 4000 --maxrate-kbps 4480 --bufsize-kbits 8960`
+(one command) and the closed loop `run_phase2_loop.sh` with `MAXRATE=4480 BUFSIZE=8960`.
+
+Architecture: under VBV the encoder's own rate control must own the *level* — a
+CRF-trained model can't predict VBV-clamped bits, and the per-GOP measured-bits
+loop fights the shared buffer (measured: plateaus at ~3050 kbps @4M/1s-buffer;
+per-GOP measured targets are non-stationary under VBV coupling; crf-level
+calibration plateaus at ~3400). So: ABR (`-b:v`) locks the average,
+maxrate/bufsize bound the peak, and the learned allocation enters as **zero-mean
+per-GOP offsets** (shape, not level). `vbv.py` simulates the leaky bucket at GOP
+boundaries and shapes the offsets so the buffer never over/underflows.
+
+Measured encoder constraint (x264 1-pass, sh4): the average pins at **81% of
+maxrate with a 1s buffer, 89% @2s, 94% @4s**, and b:v saturates while VBV is
+tight (b:v 8000k with maxrate 4000k/bufsize 4000k → 3270 kbps, same as b:v
+4000k). Landing the average on target therefore needs peak headroom:
+maxrate = 1.12×target. The loop calibrates b:v to land measured on target in 2–3
+iterations.
+
+### CBR loop vs 2-pass ABR+VBV @4 Mbps (maxrate 4480k, bufsize 8960k)
+
+| Clip | kbps (opt vs base) | mean | p05 | p01 | min | GOP wins | peak (opt vs base) |
+|---|---|---|---|---|---|---|---|
+| sh4 | 3986.9 vs 3902.2 | +0.11 | +0.16 | +0.59 | +1.10 | 10/16 | 41.0 vs 52.1 Mbps |
+| sh3 | 3995.4 vs 3903.4 | +0.55 | +1.06 | +0.89 | +1.96 | 13/16 | 34.7 vs 41.4 Mbps |
+
+Both land within 0.3% of the 4000 kbps target, every quality metric wins, and the
+frame-rate peak is 16–21% *lower* than the 2-pass baseline (the VBV-shaped
+allocation spends smoother). Baseline = 2-pass ABR with the same maxrate/bufsize.
+
+### One-pass CBR (no loop)
+
+sh4 3223.2 kbps, sh3 3290.1 — VBV-clean (0 residual violations in the simulated
+buffer trajectory, 0 encoder VBV warnings), landing at ~81% of target: the
+conservative side of the x264 1-pass VBV pin. When the average must hit target,
+run the loop (b:v calibration, 2–3 iterations).

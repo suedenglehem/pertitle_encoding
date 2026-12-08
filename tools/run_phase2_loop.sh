@@ -39,10 +39,21 @@ if [[ "$CODEC" == *nvenc* ]]; then CRFOPT="-qp"; PRESET=p4; fi
 ROIFLAG=""
 if [[ "$CODEC" == "libsvtav1" ]]; then ROIFLAG="-roi_side 1"; PRESET=8; fi
 BASE_CRF=${BASE_CRF:-28}
+# CBR/VBV mode: append encoder VBV to baseline + loop encodes. The per-GOP
+# measured-bits loop closes the VBV rate bias the CRF-trained model can't see.
+VBVOPT=""
+if [[ -n "${MAXRATE:-}" ]]; then VBVOPT="-maxrate ${MAXRATE}k -bufsize ${BUFSIZE:-${MAXRATE}}k"; fi
+# CBR shape mode: the encoder's own ABR+VBV locks the level (rate = target by
+# construction), the learned offsets enter as ZERO-MEAN per-GOP shape. The
+# crf-based calibration loops can't reach a VBV-clamped target (model curve is
+# VBV-blind); under VBV, shape is the product lever, level is the encoder's.
+BVK=${BVK:-$TARGET_KBPS}   # CBR: encoder ABR level knob, calibrated to land measured on target
+if [[ -n "${MAXRATE:-}" ]]; then LEVELOPT="-b:v ${BVK}k"; else LEVELOPT="$CRFOPT $BASE_CRF"; fi
 TAG=$(basename "$SRC"); TAG="${TAG%.*}"
 MTAG=$(basename "$MODEL" .joblib)
-BASE=$W/base_${TAG}_${TARGET_KBPS}_${CODEC}.mp4; OPT=$W/optloop_${MTAG}_${TAG}_w${P05W}_${OBJ}_${TARGET_KBPS}_${CODEC}.mp4
-VB=$W/vmaf_base_${TAG}_${TARGET_KBPS}.json; VO=$W/vmaf_loop_${MTAG}_${TAG}_w${P05W}_${OBJ}_${TARGET_KBPS}.json
+BASETAG=${BASETAG:-}   # suffix to separate CBR/VBV baselines from plain-ABR ones
+BASE=$W/base_${TAG}_${TARGET_KBPS}_${CODEC}${BASETAG}.mp4; OPT=$W/optloop_${MTAG}_${TAG}_w${P05W}_${OBJ}_${TARGET_KBPS}_${CODEC}${BASETAG}.mp4
+VB=$W/vmaf_base_${TAG}_${TARGET_KBPS}${BASETAG}.json; VO=$W/vmaf_loop_${MTAG}_${TAG}_w${P05W}_${OBJ}_${TARGET_KBPS}${BASETAG}.json
 FEAT=$W/features_$TAG.json
 OFFJSON=$W/offsets_loop_${TAG}_w${P05W}_${OBJ}.json
 
@@ -53,13 +64,13 @@ if [ ! -f "$BASE" ] || [ ! -f "$VB" ]; then
         # NVENC has no 2-pass: baseline = plain single-pass VBR at target rate
         echo "== baseline: $CODEC 1-pass VBR ${TARGET_KBPS}k on $TAG"
         $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v $CODEC -preset "$PRESET" \
-            -rc vbr -b:v ${TARGET_KBPS}k -an "$BASE"
+            -rc vbr -b:v ${TARGET_KBPS}k $VBVOPT -an "$BASE"
     else
         echo "== baseline: $CODEC 2-pass ABR ${TARGET_KBPS}k on $TAG"
         $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v $CODEC -preset "$PRESET" \
-            -b:v ${TARGET_KBPS}k -pass 1 -an -f null /dev/null
+            -b:v ${TARGET_KBPS}k $VBVOPT -pass 1 -an -f null /dev/null
         $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v $CODEC -preset "$PRESET" \
-            -b:v ${TARGET_KBPS}k -pass 2 -an "$BASE"
+            -b:v ${TARGET_KBPS}k $VBVOPT -pass 2 -an "$BASE"
     fi
     $FF -y -hide_banner -loglevel warning -i "$SRC" -i "$BASE" \
         -lavfi "[0:v][1:v]libvmaf=log_fmt=json:log_path=$VB" -f null -
@@ -78,10 +89,12 @@ for ITER in $(seq 1 $NITER); do
     OFF=$(python3 -I -c "
 import json
 o=json.load(open('$OFFJSON'))['offsets']
+if '$MAXRATE':
+    m=sum(o)/len(o); o=[x-m for x in o]   # CBR shape: level belongs to ABR, offsets are shape
 print(','.join(str(round(max(-51,min(51,x)),2)) for x in o).replace(',','\\\\,'))")
     IT=$W/optloop_${TAG}_it$ITER.mp4
     $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v $CODEC -preset "$PRESET" \
-        $ROIFLAG $CRFOPT $BASE_CRF -vf "qp_probe=gop=$GOP:offsets=$OFF" -an "$IT"
+        $ROIFLAG $LEVELOPT $VBVOPT -vf "qp_probe=gop=$GOP:offsets=$OFF" -an "$IT"
     BITS=$($FP -v quiet -show_entries format=size -of csv=p=0 "$IT")
     DUR=$($FP -v quiet -show_entries format=duration -of csv=p=0 "$IT")
     KBPS=$(python3 -I -c "print(round($BITS*8/$DUR/1000,1))")
@@ -92,6 +105,17 @@ print(','.join(str(round(max(-51,min(51,x)),2)) for x in o).replace(',','\\\\,')
     fi
     if [ "$VMAGRAD" != 1 ] && python3 -I -c "exit(0 if abs($KBPS-$TARGET_KBPS)/$TARGET_KBPS<0.01 else 1)"; then
         echo "bitrate matched within 1%"; break
+    fi
+    if [[ -n "${MAXRATE:-}" ]]; then
+        # CBR shape mode: calibrate the encoder's ABR level (b:v) to land the
+        # average on target; maxrate stays fixed (peak bound). Measured: x264
+        # 1-pass VBV pins the average at 81-95% of maxrate and b:v saturates
+        # while VBV is tight — with maxrate at 1.12x target the buffer is loose
+        # enough that b:v becomes the level knob (1-pass ABR spends ~95% of b:v).
+        BVK=$(python3 -I -c "print(round($BVK*$TARGET_KBPS/$KBPS,1))")
+        LEVELOPT="-b:v ${BVK}k"
+        echo "iter $ITER: b:v calibrated -> ${BVK} kbps (measured $KBPS)"
+        continue
     fi
     if [ "$VMAGRAD" = 1 ]; then
         # VMAF-in-the-loop: measure per-GOP VMAF of THIS encode, move bits from

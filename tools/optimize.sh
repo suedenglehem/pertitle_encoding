@@ -19,7 +19,7 @@ PY=/dd2/andrei/pertitle/.venv/bin/python
 
 SRC=""; CODEC="libsvtav1"; TARGET=4000; MODEL=/dd2/andrei/pertitle/models/model_av1.joblib
 GOP=48; BASE="auto"; OBJ=mean; P05W=0.0; KAPPA="auto"; PRESET="auto"
-OUT=""; REPORT=""; GRIDF="auto"
+OUT=""; REPORT=""; GRIDF="auto"; MAXRATE=""; BUFSIZE=""
 
 while [[ $# -gt 0 ]]; do case "$1" in
     --codec) CODEC=$2; shift 2;; --target-kbps) TARGET=$2; shift 2;;
@@ -28,6 +28,7 @@ while [[ $# -gt 0 ]]; do case "$1" in
     --p05-weight) P05W=$2; shift 2;; --kappa) KAPPA=$2; shift 2;;
     --preset) PRESET=$2; shift 2;; --out) OUT=$2; shift 2;;
     --report) REPORT=$2; shift 2;; --grid-floor) GRIDF=$2; shift 2;;
+    --maxrate-kbps) MAXRATE=$2; shift 2;; --bufsize-kbits) BUFSIZE=$2; shift 2;;
     -*) echo "unknown option $1" >&2; exit 2;;
     *) SRC=$1; shift;;
 esac; done
@@ -79,14 +80,33 @@ $PY -I $T/allocate.py "$FEAT" --model "$MODEL" --target-kbps $TARGET --fps 25 \
     --base-crf "$BASE" --gop $GOP --objective "$OBJ" --p05-weight "$P05W" \
     --grid-floor "$GRIDF" --grid-step 0.5 --actuator-kappa "$KAPPA" --out "$OFFJSON" > /dev/null
 
+VBVOPT=""; LEVELOPT="$CRFOPT $BASE"
+if [[ -n "$MAXRATE" ]]; then
+    # CBR mode: the encoder's ABR+VBV locks the level (rate = target by
+    # construction; a CRF-trained model can't predict VBV-clamped bits), so the
+    # learned offsets enter as ZERO-MEAN per-GOP shape. VBV simulation shapes
+    # them to the buffer (no under/overflow), zero-mean keeps ABR's level.
+    VBVOPT="-maxrate ${MAXRATE}k -bufsize ${BUFSIZE:-$MAXRATE}k"
+    LEVELOPT="-b:v ${TARGET}k"
+    echo "== VBV-aware allocation (bufsize ${BUFSIZE:-$MAXRATE} kbits, drain ${MAXRATE} kbps)"
+    $PY -I $T/vbv.py --offsets "$OFFJSON" --features "$FEAT" --model "$MODEL" \
+        --base-crf "$BASE" --target-kbps "$TARGET" --bufsize-kbits "${BUFSIZE:-$MAXRATE}" \
+        --gop $GOP --kappa "$KAPPA" --out "$OFFJSON.vbv.json"
+    mv "$OFFJSON.vbv.json" "$OFFJSON"
+fi
+
 OFF=$(python3 -I -c "
 import json
-o=json.load(open('$OFFJSON'))['offsets']
+d=json.load(open('$OFFJSON'))
+o=d.get('offsets_vbv', d['offsets'])
+if '$MAXRATE':
+    m=sum(o)/len(o); o=[x-m for x in o]   # CBR shape: level is ABR's, offsets are shape
 print(','.join(str(round(max(-51,min(51,x)),2)) for x in o).replace(',','\\\\,'))")
 
 echo "== encode (1 pass, applied offsets: $OFF)"
 $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v "$CODEC" -preset "$PRESET" \
-    $ROIFLAG $CRFOPT "$BASE" -vf "qp_probe=gop=$GOP:offsets=$OFF" -an "$OUT"
+    $ROIFLAG $LEVELOPT $VBVOPT -vf "qp_probe=gop=$GOP:offsets=$OFF" -an "$OUT" 2>"$REPORT.enc.log"
+grep -ci "vbv\|underflow\|overflow" "$REPORT.enc.log" > "$REPORT.vbvwarn" || true
 
 echo "== report"
 $PY -I - <<EOF
@@ -108,9 +128,15 @@ pred=[float(max(np.exp(M["bits"].predict(np.array([fvec.gop_x(c,g)]))[0])*$GOP,1
 rep={"src":"$SRC","codec":"$CODEC","preset":"$PRESET","base_crf":float("$BASE"),
      "kappa":float("$KAPPA"),"gop":$GOP,"target_kbps":$TARGET,"objective":"$OBJ",
      "p05_weight":$P05W,"measured_kbps":kbps,"pred_kbps":round(sum(pred)*8/dur/1000,1),
-     "offsets_applied":d["offsets"],"crfs_effective":[round(c,2) for c in crfs],
+     "offsets_requested":d["offsets"],"offsets_applied":d.get("offsets_vbv",d["offsets"]),
+     "crfs_effective":[round(c,2) for c in crfs],
      "pred_bits_gop":[round(p) for p in pred],
      "meas_bits_gop":[meas.get(i) for i in range(len(pred))]}
+if "vbv_trajectory_kbits" in d:
+    rep["vbv"]={"maxrate_kbps":float("$MAXRATE"),"bufsize_kbits":float("$BUFSIZE"),
+                "trajectory_kbits":d["vbv_trajectory_kbits"],
+                "residual_violations":d["vbv_residual_violations"],
+                "encoder_vbv_warnings":int(open("$REPORT.vbvwarn").read().strip() or 0)}
 json.dump(rep,open("$REPORT","w"),indent=1)
 print(f"measured {kbps} kbps vs target $TARGET (model predicted {rep['pred_kbps']})")
 print("offsets applied:", [round(o,2) for o in d["offsets"]])
