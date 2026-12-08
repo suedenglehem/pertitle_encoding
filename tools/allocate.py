@@ -71,14 +71,14 @@ def main():
     pv = bundle["models"]["vmaf"].predict(X)
     pp = bundle["models"]["p05"].predict(X)
     n, m = len(gops), len(grid)
-    bits = np.exp(pb).reshape(n, m) * a.gop          # bits per GOP at each crf
+    # per-GOP frame length: scene-segment length from features (extract_features
+    # --bounds), defaulting to the fixed gop; the short final GOP falls out of
+    # the measured counts, so bits = per-frame rate * segment length.
+    lens = np.array([float(g.get("len", a.gop)) for g in gops])
+    bits = np.exp(pb).reshape(n, m) * lens[:, None]  # bits per GOP at each crf
     vmaf = pv.reshape(n, m) + a.p05_weight * pp.reshape(n, m)
     if a.objective == "log":
         vmaf = np.log(np.maximum(vmaf, 1e-3))
-    # last GOP may be short
-    last = nframes - (n - 1) * a.gop
-    if 0 < last < a.gop:
-        bits[n - 1] *= last / a.gop
     bits *= a.bit_scale
 
     target_bits = a.target_kbps * 1000.0 / 8.0 * (nframes / a.fps)

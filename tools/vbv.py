@@ -28,15 +28,15 @@ import fvec
 
 def simulate(offsets, crfs, feats, model, base, gop, fps, target_kbps, bufsize_kb, init_full):
     M = model["models"]
-    bits = [float(max(np.exp(M["bits"].predict(np.array([fvec.gop_x(c, g)]))[0]) * gop, 1.0))
-            for c, g in zip(crfs, feats)]
-    last = None  # short final GOP handled by caller scaling
-    dt = gop / fps
-    drain = target_kbps * 1000.0 / 8.0 * dt
+    # segment lengths from features (scene-aware variable GOPs); fixed gop default
+    lens = [float(g.get("len", gop)) for g in feats]
+    bits = [float(max(np.exp(M["bits"].predict(np.array([fvec.gop_x(c, g)]))[0]) * ln, 1.0))
+            for c, g, ln in zip(crfs, feats, lens)]
+    drain = [target_kbps * 1000.0 / 8.0 * (ln / fps) for ln in lens]
     B = init_full * bufsize_kb * 1000.0
     traj = []
     for i, b in enumerate(bits):
-        B = B + drain - b
+        B = B + drain[i] - b
         traj.append(B / 1000.0)  # kbits
     return bits, traj
 

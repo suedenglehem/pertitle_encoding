@@ -57,7 +57,19 @@ def main():
     ap.add_argument("gop", type=int)
     ap.add_argument("--out", default="features.json")
     ap.add_argument("--stats-log", default="stats.log")
+    ap.add_argument("--bounds", default="",
+                    help="bounds.json from scene.py: aggregate per variable-length "
+                         "scene segment instead of the fixed gop grid")
     a = ap.parse_args()
+
+    if a.bounds:
+        import bisect
+        bounds = json.load(open(a.bounds))["bounds"]
+        def seg_of(i):
+            return max(0, bisect.bisect_right(bounds, i) - 1)
+    else:
+        def seg_of(i):
+            return i // a.gop
 
     run_stats(a.src, a.stats_log)
     per_frame = parse(a.stats_log)
@@ -70,14 +82,14 @@ def main():
     coarse_ydif = defaultdict(float)
     coarse_n = defaultdict(int)
     for i in range(nframes):
-        g = i // a.gop
+        g = seg_of(i)
         coarse_ydif[g] += abs(coarse.get(i, {}).get("YDIF", 0.0))
         coarse_n[g] += 1
     agg = defaultdict(lambda: defaultdict(float))
     counts = defaultdict(int)
     for i in range(nframes):
         f = per_frame.get(i, {})
-        g = i // a.gop
+        g = seg_of(i)
         for k in KEYS:
             v = f.get(k, 0.0)
             agg[g][k] += abs(v) if k == "YDIF" else v
@@ -86,7 +98,7 @@ def main():
     # per-frame YDIF lists for distribution stats (noise vs motion discriminator)
     ydif_lists = defaultdict(list)
     for i in range(nframes):
-        ydif_lists[i // a.gop].append(abs(per_frame.get(i, {}).get("YDIF", 0.0)))
+        ydif_lists[seg_of(i)].append(abs(per_frame.get(i, {}).get("YDIF", 0.0)))
 
     def pctl(xs, p):
         xs = sorted(xs)
@@ -105,6 +117,7 @@ def main():
         ydif_std = (sum((v - mean) ** 2 for v in yl) / max(len(yl), 1)) ** 0.5
         gops.append({
             "gop": g,
+            "len": n,
             "ydif": round(ydif, 4),
             "ydif_max": round(max(yl) if yl else 0.0, 4),
             "ydif_p95": round(pctl(yl, 0.95) if yl else 0.0, 4),

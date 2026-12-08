@@ -645,5 +645,43 @@ offsets ±1 do not); strict+libvpx-vp9 exit 4; T7 device=cpu+hevc_nvenc exit 2;
 T8 device=cpu+libx264 exit 0 (exposes x264 one-pass +85% landing: model flat
 slope at crf<20, loop calibration is the fix). Report JSON gains fallback +
 controls_applied fields. README fallback/strict section added.
-NEXT unfinished: MVP gaps — scene-cut-aware GOP boundaries, media-correctness sweep
-(dropped frames/timestamps/A-V sync) (see PRD §21).
+SCENE-CUT-AWARE GOP BOUNDARIES (2026-12-08, MVP gap #3, PRD 8.3, acceptance 2) —
+IN PROGRESS, NOT COMMITTED:
+Built: tools/scene.py (scdet detection -> hard/gradual classification + confidence
+log -> bounds: split at hard cuts, anti-strobe merge of <gop_min segments by lowest
+cut score, gop_max grid cap; mode on|off|auto); vf_qp_probe.c gains cuts= option
+(segment index by boundary frames, sorted, monotone seg pointer) — ffmpeg rebuilt
+-j 32 OK; extract_features.py --bounds (bisect grouping, "len" per GOP);
+allocate.py + vbv.py + optimize.sh auto-match use per-segment lens (fixed mode
+regression: identical offsets to pre-change run — lens refactor is a no-op there);
+optimize.sh --scene-cut on|off|auto: scene.py -> bounds.json -> extractor --bounds
+-> qp_probe cuts= -> -force_key_frames at cut timestamps -> report scene_cut field;
+strict gopbits/report meas group by bounds.
+VERIFIED: sh4 detection 6 cuts (5 hard conf .79-.87, 1 gradual .38), 12 GOPs vs 16
+grid, f=11 flash merged (anti-strobe), segments [63,53,48x3,91,48x4,76,48,83];
+forced I-frames land at ALL bounds (ffprobe: 0,2.52,4.64,...,26.68 + x264's own at
+0.44). Fixed mode unchanged.
+ROOT CAUSE of the sign flip (FOUND + FIXED): CUTSUF passed bounds[1:] to qp_probe
+but extract_features/report bisect over bounds INCLUDING 0 -> filter segment index
+trailed allocation index by exactly 1 (pulse test: +4 on segment 3 diverged packets
+at frame 212 = segment 4; 49 frames, I-frames identical between encodes so not a
+keyframe effect; FK on/off gives corr -0.869/-0.87 -> forced keyframes innocent).
+Fix: cuts = ALL segment-start frames incl. 0 (filter loop already handles it).
+AFTER FIX: scene+strict x264 sh4 exit 0, controls_applied yes (5621 kbps), report
+scene_cut field {mode, bounds, segments, cuts}. Fixed mode regression still exact.
+sh4 QUALITY CHECK (honest, one-pass x264 both, 25fps): scene 5621 kbps vs fixed
+5456 kbps, mean VMAF 96.85 vs 96.98 (d -0.13, p05 94.38 vs 94.73) — on UNIFORM
+content (complexity 67-78, ratio 1.17) alignment gains ~0 and 12 forced keyframes
+COST bits; cut-aligned frames (+-6f) improved 7/12 (+1.32, +0.67 best). Scene mode
+value is content-dependent. sh3 RESULT (spread 56-82): scene 5250.7 kbps vs fixed
+5006.4 (13 forced keyframes = +4.9% bits), mean VMAF 93.16 vs 93.38; cut-aligned
+windows positive 10/13 (best +0.91) — net no-win on this corpus (moderate
+heterogeneity, few cuts), local cut effect real and positive. Corpus candidates
+for the win regime: clip2 (ratio 5.0), real5 (66). Pre-commit gates green:
+scene+strict x264 yes, fixed strict yes (offsets bit-identical to committed
+matrix), fixed non-strict regression exact. README scene section added
+(mechanism, cuts-incl-0 gotcha, honest quality note). ffmpeg tree: cuts option
+committed local-only on qpmap-qp-probe.
+NEXT: media-correctness sweep (dropped frames/timestamps/A-V sync) = last MVP
+gap. Backlog (user's call): complexity-driven param switching, mux-side CBR,
+A/V drift mux-side.

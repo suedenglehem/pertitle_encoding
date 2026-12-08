@@ -253,3 +253,32 @@ offsets that `lrint()` collapses to zero (AV1 one-pass offsets → `[1,0,…,0]`
 so the allocation grid step scales with κ (`--grid-step = 0.5·κ`); (3) ffprobe's
 `frame=qp` is empty for h264 (QP export is a decoder private option), so control
 is certified on the bitstream, not the decoded QP.
+
+## Scene-cut-aware GOP boundaries (PRD 8.3, acceptance 2)
+
+`optimize.sh --scene-cut on|off|auto` (default `off` = fixed grid, bit-exact with
+prior behavior). Pipeline: `tools/scene.py` runs ffmpeg `scdet`, logs every cut
+with confidence, classifies hard cuts (score ≥ 12) vs gradual transitions, and
+builds GOP bounds — split at hard cuts (no GOP crosses one), anti-strobe merge
+of segments < `gop_min` by lowest cut score (flashes don't shatter structure),
+grid cap at `gop_max`. Bounds flow to the extractor (per-segment features with
+`len`), the allocator (bits = per-frame rate × segment length), and the encoder:
+`qp_probe cuts=` (segment-indexed offsets) + `-force_key_frames` at every bound.
+Verified on sh4: 6 cuts (5 hard, conf .79–.87), 12 GOPs vs 16 grid, flash cut at
+f=11 merged away, forced I-frames at all 13 bounds, `--strict` probe certifies
+the segment-indexed control (`controls_applied: yes`).
+
+Indexing gotcha that made this honest: `cuts` must carry ALL segment-start
+frames including 0 — the extractor bisects `bounds` (incl. 0) while the filter
+counts boundaries passed, so dropping the 0 shifted every offset one segment
+late (pulse test: +4 on segment 3 diverged packet 212, exactly segment 4).
+
+Quality note (measured, one-pass x264, same base crf, honest result on this
+corpus): sh4 scene 5621 kbps vs fixed 5456, mean VMAF 96.85 vs 96.98
+(ratio 1.17 content: alignment gains ≈ 0, 13 forced keyframes cost bits);
+sh3 scene 5250.7 vs 5006.4, mean 93.16 vs 93.38. Cut-aligned frames
+(±6f around each bound) improved on 7/12 (sh4) and 10/13 (sh3) windows
+(best +1.32, +0.91) — the local effect is real, the net is dominated by
+keyframe cost on few-cut, moderate-heterogeneity clips. Scene mode pays
+where cuts coincide with large complexity jumps (corpus candidates:
+clip2 ratio 5.0, real5 66); on uniform content keep `--scene-cut off`.
