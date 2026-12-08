@@ -789,3 +789,19 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
   updated: 4K x264 now IN regime; x265/NVENC/AV1 4K corpora = next step if user wants).
 - Gotchas kept: -nostdin+</dev/null everywhere (stdin trap), nice +10 on all ffmpeg,
   TNT26 mid-GOP cuts NEVER stream-copy, rtk echo lies -> verify writes on disk.
+
+## 2026-12-08 — tools/test.sh: one-command A/B (user request)
+- tools/test.sh: same source trim encoded TWICE — OUT1 = plain 2-pass ABR,
+  OUT2 = optimize.sh. Fair A/B via shared near-lossless pre-cut (x264 crf8,
+  -ss/-t decode-seek, orig res/fps); downscale+fps=25 engages only when src >
+  --target-resolution, identical chain both arms, never upscales. Model pick:
+  h264+scale→model_4k720, h264 plain→model_hd12, h265→model_x265, av1→model_av1
+  (+ stderr NOTE: x265/av1 scaled = off-regime, no 4K corpus).
+- CLI: --input-file --output1 --output2 --target-bitrate (kbps or 2M) --target-
+  resolution WxH --h264|--h265|--av1 --tbeg --duration. Exit 2 on bad args.
+- Smoke-tested 4/4 branches (all outputs decode, frame counts match):
+  h264 4K→720p 8s@2000: plain +3.2%, opt +17.0% (5 GOPs = loose landing, honest);
+  h265 scaled 4s@4000: opt −64% base_crf floor-pinned 12.0 (off-regime as warned);
+  av1 scaled 4s@4000: opt −31% (same cause); h264 no-scale 4s@3000: opt −9.0%
+  (in-regime; plain ABR −26.6% on the tiny 4s window).
+- Fixed during smoke: mktemp template `$XXXXXX` expanded as var under set -u.
