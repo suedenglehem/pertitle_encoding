@@ -562,3 +562,20 @@ models/model_av1.joblib) -> sh4/sh3 loop demos @4M (baselines PRE-CACHED:
 phase1/base_sh4_4000_libsvtav1.mp4 4123kbps, base_sh3_4000_libsvtav1.mp4,
 vmaf_base_sh4_4000.json, vmaf_base_sh3_4000.json) -> README numbers -> commit/push.
 ffmpeg processes must run nice +10 from 2026-12-07 (user rule, in memory).
+
+POST-REBOOT STATUS 2026-12-08 (Tasks #16 done, #17 running): corpus COMPLETE (13/13, 2080
+rows, committed 6c5a6ac). model_av1.joblib trained: CV mae bits 0.2759 (log-domain), vmaf
+0.5362, p05 0.7489 (models/, uncommitted). Segfault saga: SVT-AV1 4.2.0-rc
+svt_av1_enc_send_picture() loads the p_app_private node pointer through a 32-bit
+zero-extended stack slot -> any node pointer >4 GiB (plain heap) is truncated and
+dereferenced (SIGSEGV); plain encodes survive only because p_app_private==NULL skips the
+walk. Fix = tree commit 4871f0342b: one mmap(MAP_32BIT) page per ROI event so
+node|evt|map all live <4 GiB; munmap at close. Verified 1/2/5-attach exit 0.
+ACTUATOR SLOPE IS FLAT: full-frame segment QP offsets move bits ~1.1%/crf-unit (x264 ~6%/unit)
+— SVT's CRF+AQ absorbs uniform segment offsets. Consequence for the loop: per-GOP
+measured-bits update only corrects distribution error, so total-rate convergence is
+~40 kbps/iter; BASE_CRF MUST be matched to the target rate. Measured sh4: crf20=3814,
+crf22=3237, crf24=2944 kbps; sh3: crf20=7833, crf22=6187. Relaunch (av1_demo2.log,
+pid 103964): sh4 BASE_CRF=20, sh3 BASE_CRF=26, GAIN=10 GRIDF=18 GRIDSTEP=0.5 NITER=6.
+First run (BASE_CRF=24) plateaued at 3129.8 — grid floor capped the lever, undershoot,
+not a valid comparison.
