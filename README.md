@@ -128,3 +128,30 @@ at target (no 2-pass on NVENC). Corpus `dataset_nvenc/` (13 clips, `-qp` 18–36
 All quality metrics positive on both clips; sh3 wins at lower rate. Smaller margins than x265:
 NVENC's VBR baseline locks rate well on saturated content (VMAF 94–97 → thin redistribution
 headroom); the tail (p01 +1.49 on sh3) is the allocation's signature.
+
+## Scores — AV1 (libsvtav1, CPU)
+
+Actuator: `qp_probe` ROI side data → SVT-AV1 `ROI_MAP_EVENT` segment QP delta via a new
+`roi_side` option in libsvtav1.c (full-frame segment on the 64×64-superblock ROI map,
+per-picture via `EbPrivDataNode`). Requires CRF/CQP rc (VBR rejected). Two ABI gotchas:
+libsvtav1's private `preset` is the numeric enc_mode (8 = medium; `-preset medium` fails),
+and SVT-AV1 4.x loads the `p_app_private` node pointer through a 32-bit zero-extended
+stack slot — plain-heap pointers (>4 GiB) are truncated and dereferenced (SIGSEGV); fixed
+with one `mmap(MAP_32BIT)` page per ROI event (tree commit 4871f0342b). Corpus
+`dataset_av1/` (13 clips, crf 18–36, preset 8, 2080 rows) + model `models/model_av1.joblib`
+(CV mae: bits 0.276 log-domain, vmaf 0.54, p05 0.75). Baseline = libsvtav1 2-pass ABR at target.
+
+### Optimizer vs AV1 2-pass ABR @4 Mbps
+
+| Clip | kbps (opt vs base) | mean | p05 | p01 | min | GOP wins |
+|---|---|---|---|---|---|---|
+| sh4 (held-out) | 3932.7 vs 4123.3 (−4.6%) | +0.27 | +0.51 | +0.38 | +3.29 | 10/16 |
+| sh3 (scene cuts) | 4013.0 vs 4357.2 (−7.9%) | +0.69 | +1.55 | +1.66 | +3.49 | 16/16 |
+
+Both clips win on rate *and* every quality metric; sh3 (scene cuts) again sweeps all 16 GOPs —
+the allocation's signature pattern. AV1's actuator slope is flat: full-frame segment offsets
+move bits ~1.1% per crf unit (x264 ~6%), because SVT's CRF+AQ absorbs uniform segment
+offsets. The loop therefore converges at ~50 kbps/iter with a reachable band of ±9–13%
+around the base, so BASE_CRF must be matched to the target rate (measured: sh4 crf20 =
+3814 kbps, sh3 crf25 = 4191 kbps). SVT's 2-pass ABR overshoots target by 3–9%, which the
+1-pass optimizer recovers.

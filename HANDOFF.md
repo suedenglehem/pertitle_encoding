@@ -579,3 +579,15 @@ crf22=3237, crf24=2944 kbps; sh3: crf20=7833, crf22=6187. Relaunch (av1_demo2.lo
 pid 103964): sh4 BASE_CRF=20, sh3 BASE_CRF=26, GAIN=10 GRIDF=18 GRIDSTEP=0.5 NITER=6.
 First run (BASE_CRF=24) plateaued at 3129.8 — grid floor capped the lever, undershoot,
 not a valid comparison.
+ACTUATOR REACH (2026-12-08, measured from demo runs): the loop's lever is the segment-offset
+range (allocate max_delta ±12, grid floor), and offsets move bits at the ACTUATOR slope
+~1.1%/unit, NOT the CRF slope ~8%/unit the model's bits curve encodes. So total-rate
+convergence is ~40-60 kbps/iter and the reachable band is ~±9-13% around BASE_CRF;
+GLOBALCAL's scale chases a moving target (0.95->0.83 over 4 iters) and crawls the same.
+RULE: pick BASE_CRF within ~5% of the target rate. sh4 base20 (3814): per-GOP loop ->
+3932.7 (−1.7% target, −4.6% vs 4123.3 baseline) = WIN: mean +0.27 p05 +0.51 p01 +0.38
+min +3.29, 10/16 GOP wins (report in phase1/av1_demo2.log). sh3 base26 (3515) unreachable
+(+14% needed); uniform ladder sh3 crf24=4984, crf25=4191 -> relaunch BASE_CRF=25:
+converged 4126.8->4013.0 (within 1% at iter5) = WIN: 4013.0 vs 4357.2 baseline (−7.9%),
+mean +0.69 p05 +1.55 p01 +1.66 min +3.49, 16/16 GOP wins. AV1 PHASE COMPLETE: README
+scores section added (sh4+sh3 table, flat-slope + base-matching note).
