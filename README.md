@@ -155,3 +155,21 @@ offsets. The loop therefore converges at ~50 kbps/iter with a reachable band of 
 around the base, so BASE_CRF must be matched to the target rate (measured: sh4 crf20 =
 3814 kbps, sh3 crf25 = 4191 kbps). SVT's 2-pass ABR overshoots target by 3–9%, which the
 1-pass optimizer recovers.
+
+### One-pass learned allocation — single command, no measurement loop
+
+`tools/optimize.sh SRC.mp4 --codec libsvtav1 --target-kbps 4000 --model models/model_av1.joblib`
+runs features → Lagrangian allocation → one encode, and writes a JSON report of the controls
+applied plus per-GOP predicted vs measured bits. The allocation emits offsets in *actuator
+units* (`--actuator-kappa`: SVT segment-QP offsets move bits ~7× flatter than crf, and the
+adapters quantize them to integer QP deltas, so offsets are integer actuator steps).
+
+| Clip | kbps (1-pass vs 2-pass base) | mean | p05 | p01 | min | GOP wins |
+|---|---|---|---|---|---|---|
+| sh4 | 3762.5 vs 4123.3 (−8.7%) | +0.23 | +0.48 | +0.37 | +3.70 | 13/16 |
+| sh3 | 3493.5 vs 4357.2 (−19.9%) | +0.42 | +1.27 | +1.41 | +3.47 | 14/16 |
+
+No measurement, no iterations: every quality metric beats the 2-pass baseline at 9–20% lower
+rate. The landing rate is bounded by the model's total-bits bias (−6%…−13% vs target here);
+when the rate must hit target within 1%, run the closed-loop `run_phase2_loop.sh` — the
+one-pass allocation is its initial condition.

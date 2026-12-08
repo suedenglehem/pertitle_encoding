@@ -591,3 +591,16 @@ min +3.29, 10/16 GOP wins (report in phase1/av1_demo2.log). sh3 base26 (3515) un
 converged 4126.8->4013.0 (within 1% at iter5) = WIN: 4013.0 vs 4357.2 baseline (−7.9%),
 mean +0.69 p05 +1.55 p01 +1.66 min +3.49, 16/16 GOP wins. AV1 PHASE COMPLETE: README
 scores section added (sh4+sh3 table, flat-slope + base-matching note).
+
+SINGLE-COMMAND ONE-PASS UX (2026-12-08, Task #20): tools/optimize.sh — one invocation =
+features + auto base-crf (model total = target; use VIDEO frames/25, container duration can
+follow audio) + Lagrangian allocation + 1 encode + JSON report (controls applied, per-GOP
+pred vs measured bits). allocate.py gains --actuator-kappa: offsets emitted as
+(crf-base)/kappa, INTEGER when kappa!=1 — adapters quantize offsets to integer QP deltas
+(lrint), so sub-unit offsets VANISH (first run emitted ±0.3 -> all rounded to 0).
+AV1 kappa=7.0 (1.1%/unit actuator vs 7.6%/unit crf), others 1.0. One-pass AV1 demos @4M:
+sh4 3762.5 vs 4123.3 (−8.7%) mean +0.23 min +3.70 13/16; sh3 3493.5 vs 4357.2 (−19.9%)
+mean +0.42 p05 +1.27 14/16 — all metrics beat 2-pass ABR. Landing rate = model total-bias
+(−6%..−13%); loop closes to 1% when needed. README subsection added.
+NEXT unfinished: MVP gaps — CBR/VBV controller, scene-cut-aware GOP boundaries,
+model-unavailable/CPU fallback tests, strict mode, media-correctness sweep (see PRD §21).

@@ -47,6 +47,12 @@ def main():
                     help="crf grid floor for allocation: match the model's training "
                          "grid floor (model flat-extrapolates below it); in-regime "
                          "1080p models train from crf18-20")
+    ap.add_argument("--actuator-kappa", type=float, default=1.0,
+                    help="actuator slope calibration: applied offsets move bits at "
+                         "1/kappa of the model's crf slope, so offsets are emitted as "
+                         "(crf_i - base)/kappa. libsvtav1 segment-QP offsets ~7x flatter "
+                         "than crf (SVT CRF+AQ absorbs uniform segment offsets); "
+                         "x264/x265/NVENC real-QP actuators use kappa=1")
     ap.add_argument("--floor-frac", type=float, default=0.0,
                     help="anti-starvation: per-GOP bits floor = frac * (target/n); "
                          "GOPs picked below the floor are forced up to its lowest-quality "
@@ -114,9 +120,17 @@ def main():
         # target unreachable in-model: allow offsets to reach the grid edge (base_crf
         # ±16 → crf 20..52). The loop's per-iter CAP limits motion; GLOBALCAL's scale
         # measured at the true floor (~crf51) is <1 and re-allocation then hits target.
-        offs = [round(c - a.base_crf, 2) for c in crfs]
+        offs = [(c - a.base_crf) / a.actuator_kappa for c in crfs]
     else:
-        offs = [round(max(-a.max_delta, min(a.max_delta, c - a.base_crf)), 2) for c in crfs]
+        offs = [max(-a.max_delta, min(a.max_delta,
+                (c - a.base_crf) / a.actuator_kappa)) for c in crfs]
+    if a.actuator_kappa != 1.0:
+        # actuator quantizes offsets to integer QP deltas (lrint in the adapters):
+        # sub-unit offsets vanish. Snap to integers so the applied control is the
+        # allocation, not a rounding artifact.
+        offs = [float(round(o)) for o in offs]
+    else:
+        offs = [round(o, 2) for o in offs]
     json.dump({"lam": float(lam), "pred_bits_total": float(tb),
                "target_bits": float(target_bits),
                "crfs": [float(c) for c in crfs], "offsets": [float(o) for o in offs]},
