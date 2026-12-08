@@ -20,6 +20,8 @@ PY=/dd2/andrei/pertitle/.venv/bin/python
 SRC=""; CODEC="libsvtav1"; TARGET=4000; MODEL=/dd2/andrei/pertitle/models/model_av1.joblib
 GOP=48; BASE="auto"; OBJ=mean; P05W=0.0; KAPPA="auto"; PRESET="auto"
 OUT=""; REPORT=""; GRIDF="auto"; MAXRATE=""; BUFSIZE=""
+FALLBACK=heuristic   # model unavailable/invalid: heuristic|encoder_default|error (PRD 13.2)
+STRICT=0; DEVICE=auto
 
 while [[ $# -gt 0 ]]; do case "$1" in
     --codec) CODEC=$2; shift 2;; --target-kbps) TARGET=$2; shift 2;;
@@ -29,10 +31,16 @@ while [[ $# -gt 0 ]]; do case "$1" in
     --preset) PRESET=$2; shift 2;; --out) OUT=$2; shift 2;;
     --report) REPORT=$2; shift 2;; --grid-floor) GRIDF=$2; shift 2;;
     --maxrate-kbps) MAXRATE=$2; shift 2;; --bufsize-kbits) BUFSIZE=$2; shift 2;;
+    --fallback) FALLBACK=$2; shift 2;; --strict) STRICT=1; shift;;
+    --device) DEVICE=$2; shift 2;;
     -*) echo "unknown option $1" >&2; exit 2;;
     *) SRC=$1; shift;;
 esac; done
 [ -f "$SRC" ] || { echo "usage: optimize.sh SRC.mp4 --codec C --target-kbps N" >&2; exit 2; }
+# device=cpu: reject GPU-only encoders (PRD 19: CUDA unavailable -> CPU fallback,
+# explicit, never silent). CPU encoders run as-is (sklearn inference is CPU-only).
+if [[ "$DEVICE" == cpu && "$CODEC" == *nvenc* ]]; then
+    echo "device=cpu: $CODEC is GPU-only; choose a CPU encoder (libx264/libx265/libsvtav1)" >&2; exit 2; fi
 TAG=$(basename "$SRC"); TAG="${TAG%.*}"
 [ -n "$OUT" ]    || OUT=$(dirname "$SRC")/opt1p_${TAG}_${TARGET}_${CODEC}.mp4
 [ -n "$REPORT" ] || REPORT=$(dirname "$SRC")/opt1p_${TAG}_${TARGET}_${CODEC}.json
@@ -45,6 +53,11 @@ if [[ "$KAPPA" == auto ]]; then
     # offsets move bits at 1/kappa of the model's crf slope; SVT-AV1 segment QP
     # offsets are ~7x flatter than crf (measured 1.1%/unit vs 7.6%/unit on sh4)
     if [[ "$CODEC" == libsvtav1 ]]; then KAPPA=7.0; else KAPPA=1.0; fi; fi
+if [[ "$KAPPA" != 1.0 ]]; then GRIDSTEP=$(python3 -I -c "print(0.5*$KAPPA)"); else GRIDSTEP=0.5; fi
+# ^ allocation grid step in crf units: with a flat actuator (kappa>1) a 0.5-crf
+# spread divides by kappa into sub-unit offsets that the adapters' lrint()
+# collapses to zero (measured: AV1 one-pass offsets -> [1,0,...,0]). Stepping
+# the grid by kappa*0.5 keeps offsets on integer actuator units.
 if [[ "$GRIDF" == auto ]]; then
     if [[ "$CODEC" == libsvtav1 ]]; then GRIDF=18; else GRIDF=18; fi; fi
 ROIFLAG=""; CRFOPT="-crf"
@@ -55,7 +68,20 @@ echo "== features ($TAG, gop $GOP)"
 nice -n 10 $PY -I $T/extract_features.py "$SRC" $GOP --out "$FEAT" \
     --stats-log $(dirname "$OUT")/stats_${TAG}.log
 
-if [[ "$BASE" == auto ]]; then
+# Model availability (PRD 19/13.2): invalid/unavailable model -> deterministic
+# fallback: heuristic (uniform allocation, actuator stays wired) | encoder_default
+# (plain encode, no control) | error (fail). Strict mode forbids fallback.
+FB=ok
+if ! $PY -I -c "import joblib; joblib.load('$MODEL')" 2>/dev/null; then
+    if [ "$STRICT" = 1 ] || [ "$FALLBACK" = error ]; then
+        echo "model unavailable/invalid: $MODEL — strict mode / fallback=error: refusing to pretend" >&2
+        exit 3; fi
+    FB=$FALLBACK
+    echo "== model unavailable -> fallback=$FB (uniform allocation, no model inference)"
+    [ "$BASE" = auto ] && BASE=23
+fi
+
+if [[ "$BASE" == auto && "$FB" == ok ]]; then
     echo "== base crf auto-match (model-predicted total = ${TARGET} kbps)"
     BASE=$($PY -I -c "
 import json,sys,numpy as np,joblib
@@ -75,13 +101,21 @@ print(best)")
 fi
 echo "base crf = $BASE, actuator kappa = $KAPPA, preset = $PRESET"
 
-echo "== allocation (one-pass, Lagrangian over learned curves)"
-$PY -I $T/allocate.py "$FEAT" --model "$MODEL" --target-kbps $TARGET --fps 25 \
-    --base-crf "$BASE" --gop $GOP --objective "$OBJ" --p05-weight "$P05W" \
-    --grid-floor "$GRIDF" --grid-step 0.5 --actuator-kappa "$KAPPA" --out "$OFFJSON" > /dev/null
+if [ "$FB" = ok ]; then
+    echo "== allocation (one-pass, Lagrangian over learned curves)"
+    $PY -I $T/allocate.py "$FEAT" --model "$MODEL" --target-kbps $TARGET --fps 25 \
+        --base-crf "$BASE" --gop $GOP --objective "$OBJ" --p05-weight "$P05W" \
+        --grid-floor "$GRIDF" --grid-step "$GRIDSTEP" --actuator-kappa "$KAPPA" --out "$OFFJSON" > /dev/null
+else
+    echo "== allocation: fallback=$FB (uniform offsets, zero-mean by construction)"
+    $PY -I -c "
+import json
+n=len(json.load(open('$FEAT'))['gops'])
+json.dump({'offsets':[0.0]*n,'crfs':[float('$BASE')]*n,'pred_bits_total':0}, open('$OFFJSON','w'), indent=1)"
+fi
 
 VBVOPT=""; LEVELOPT="$CRFOPT $BASE"
-if [[ -n "$MAXRATE" ]]; then
+if [[ -n "$MAXRATE" && "$FB" == ok ]]; then
     # CBR mode: the encoder's ABR+VBV locks the level (rate = target by
     # construction; a CRF-trained model can't predict VBV-clamped bits), so the
     # learned offsets enter as ZERO-MEAN per-GOP shape. VBV simulation shapes
@@ -103,10 +137,58 @@ if '$MAXRATE':
     m=sum(o)/len(o); o=[x-m for x in o]   # CBR shape: level is ABR's, offsets are shape
 print(','.join(str(round(max(-51,min(51,x)),2)) for x in o).replace(',','\\\\,'))")
 
+VF="-vf qp_probe=gop=$GOP:offsets=$OFF"
+[ "$FB" = encoder_default ] && VF=""   # encoder_default: plain encode, no control
+LOGL=warning; [ "$STRICT" = 1 ] && LOGL=info
 echo "== encode (1 pass, applied offsets: $OFF)"
-$FF -y -hide_banner -loglevel warning -i "$SRC" -c:v "$CODEC" -preset "$PRESET" \
-    $ROIFLAG $LEVELOPT $VBVOPT -vf "qp_probe=gop=$GOP:offsets=$OFF" -an "$OUT" 2>"$REPORT.enc.log"
+$FF -y -hide_banner -loglevel "$LOGL" -i "$SRC" -c:v "$CODEC" -preset "$PRESET" \
+    $ROIFLAG $LEVELOPT $VBVOPT $VF -an "$OUT" 2>"$REPORT.enc.log"
 grep -ci "vbv\|underflow\|overflow" "$REPORT.enc.log" > "$REPORT.vbvwarn" || true
+
+# Strict mode (PRD acceptance 8): verify the control REACHED the encoder with a
+# dedicated PROBE encode: alternating +/-AMP actuator offsets vs a zero-offset
+# baseline, then correlate per-GOP log bit-ratios with the probe pattern. The
+# product encode's own offsets are often small (flat-slope actuators quantize
+# them to ~0; AV1 measured 1.1%/unit vs 1-3% cross-GOP coupling noise at gop=48
+# — inseparable), so verification uses a strong pattern on the SAME wiring:
+# AMP=3 for 1:1 actuators (x264/x265: ~18% bits), AMP=4 for flat ones (AV1).
+# A codec without an ROI adapter leaves per-GOP bits flat -> corr ~ 0 -> strict
+# mode FAILS instead of pretending.
+APPLIED=na
+if [ "$STRICT" = 1 ] && [ "$FB" = ok ]; then
+    AMP=3; [ "$KAPPA" != 1.0 ] && AMP=4
+    SB="$OUT.strictbase.mp4"; PB="$OUT.strictprobe.mp4"
+    ZOFF=$(python3 -I -c "
+import json; n=len(json.load(open('$OFFJSON'))['offsets'])
+print(','.join(['0.0']*n).replace(',','\\\\,'))")
+    POFF=$(python3 -I -c "
+import json; n=len(json.load(open('$OFFJSON'))['offsets'])
+print(','.join('$AMP.0' if i%2==0 else '-$AMP.0' for i in range(n)).replace(',','\\\\,'))")
+    $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v "$CODEC" -preset "$PRESET" \
+        $ROIFLAG $LEVELOPT $VBVOPT -vf "qp_probe=gop=$GOP:offsets=$ZOFF" -an "$SB" 2>/dev/null
+    $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v "$CODEC" -preset "$PRESET" \
+        $ROIFLAG $LEVELOPT $VBVOPT -vf "qp_probe=gop=$GOP:offsets=$POFF" -an "$PB" 2>/dev/null
+    APPLIED=$($PY -I -c "
+import subprocess, os, numpy as np
+FP='$F/ffprobe_g'; env=dict(os.environ, LD_LIBRARY_PATH='$LD_LIBRARY_PATH')
+def gopbits(f):
+    out=subprocess.check_output([FP,'-v','quiet','-select_streams','v:0',
+        '-show_entries','packet=pts,size','-of','csv=p=0',f],text=True,env=env)
+    rows=sorted((l.split(',') for l in out.strip().splitlines() if l.strip()), key=lambda r: float(r[0]))
+    g={}
+    for i,(_,s) in enumerate(rows): g.setdefault(i//$GOP,[]).append(int(s))
+    return [sum(v) for v in dict(sorted(g.items())).values()]
+a=gopbits('$PB'); b=gopbits('$SB')
+n=min(len(a), len(b))
+if n < 4: print('na'); raise SystemExit
+lr=np.log(np.array(b[:n],dtype=float)/np.array(a[:n],dtype=float))
+pat=np.array([$AMP.0 if i%2==0 else -$AMP.0 for i in range(n)])
+c=np.corrcoef(lr, pat)[0,1]
+print('yes' if c>0.4 else 'no')")
+    if [ "$APPLIED" != yes ]; then
+        echo "strict mode: per-GOP control probe has NO measurable effect on '$CODEC' output (no ROI adapter?) — failing, not pretending" >&2
+        exit 4; fi
+fi
 
 echo "== report"
 $PY -I - <<EOF
@@ -122,11 +204,16 @@ meas={}
 for i,(_,s) in enumerate(rows): meas.setdefault(i//$GOP,[]).append(int(s))
 meas={g:sum(v) for g,v in meas.items()}
 d=json.load(open("$OFFJSON"))
-M=joblib.load("$MODEL")["models"]; feats=json.load(open("$FEAT"))["gops"]
+feats=json.load(open("$FEAT"))["gops"]
 crfs=[float("$BASE")+o*float("$KAPPA") for o in d["offsets"]]
-pred=[float(max(np.exp(M["bits"].predict(np.array([fvec.gop_x(c,g)]))[0])*$GOP,1.0)) for c,g in zip(crfs,feats)]
+if "$FB" == "ok":
+    M=joblib.load("$MODEL")["models"]
+    pred=[float(max(np.exp(M["bits"].predict(np.array([fvec.gop_x(c,g)]))[0])*$GOP,1.0)) for c,g in zip(crfs,feats)]
+else:
+    pred=[0.0]*len(d["offsets"])   # fallback: no model, no prediction
 rep={"src":"$SRC","codec":"$CODEC","preset":"$PRESET","base_crf":float("$BASE"),
      "kappa":float("$KAPPA"),"gop":$GOP,"target_kbps":$TARGET,"objective":"$OBJ",
+     "fallback":"$FB","controls_applied":"$APPLIED",
      "p05_weight":$P05W,"measured_kbps":kbps,"pred_kbps":round(sum(pred)*8/dur/1000,1),
      "offsets_requested":d["offsets"],"offsets_applied":d.get("offsets_vbv",d["offsets"]),
      "crfs_effective":[round(c,2) for c in crfs],

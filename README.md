@@ -212,3 +212,44 @@ sh4 3223.2 kbps, sh3 3290.1 — VBV-clean (0 residual violations in the simulate
 buffer trajectory, 0 encoder VBV warnings), landing at ~81% of target: the
 conservative side of the x264 1-pass VBV pin. When the average must hit target,
 run the loop (b:v calibration, 2–3 iterations).
+
+## Fallback & strict mode (PRD 13.2/19, acceptance 8/11)
+
+`optimize.sh` deterministic fallback when the model is missing/invalid
+(`--fallback`): `heuristic` (default — uniform allocation, actuator stays wired,
+report says `fallback: heuristic`) | `encoder_default` (plain encode, no control)
+| `error` (exit 3, clear message). `--device cpu` rejects GPU-only encoders
+(exit 2) — CPU encoders and CPU-only sklearn inference run as-is. `--strict`
+forbids fallback AND verifies the control reached the encoder: a PROBE encode
+(alternating ±AMP actuator offsets; AMP=3 for 1:1 actuators, AMP=4 for the flat
+AV1 one) against a zero-offset baseline with the same `-vf` wiring; strict mode
+requires per-GOP `log(bits_base/bits_probe)` vs the pattern correlation > 0.4,
+else exit 4 — strict fails rather than pretending (acceptance 8). The probe
+pattern is needed because the product's own offsets are often small: AV1's
+actuator moves bits 1.1%/unit against 1–3% SVT cross-GOP coupling noise
+(product-vs-baseline corr 0.29–0.35, inseparable); the probe is measurable on
+every codec with a working adapter.
+
+Test matrix (sh4/sh3 @4 Mbps):
+
+| Test | Result |
+|---|---|
+| model missing, `fallback=error` | exit 3, clear message |
+| model missing, `fallback=heuristic` | encodes uniform, report `fallback: heuristic` |
+| model missing, `fallback=encoder_default` | plain encode, report `fallback: encoder_default` |
+| `--strict` + model missing | exit 3 (strict forbids fallback) |
+| `--strict` + libx264 | exit 0, `controls_applied: yes` |
+| `--strict` + libx265 | exit 0, `controls_applied: yes` |
+| `--strict` + libsvtav1 (sh4/sh3) | exit 0, `controls_applied: yes` — probe ±4 clears the 1–3% coupling noise the product's ±1 offsets can't |
+| `--strict` + libvpx-vp9 (no adapter) | exit 4 — fails, doesn't pretend |
+| `--device cpu` + hevc_nvenc | exit 2, clear rejection |
+| `--device cpu` + libx264 | encodes on CPU |
+
+Actuator findings from building the verifier: (1) the zero-offset ROI baseline is
+byte-identical to a no-filter encode (AV1: 14303188 B both) — the ROI path is a
+no-op at zero offsets, so the baseline isolates the probe pattern cleanly;
+(2) with a flat actuator (κ>1) a 0.5-crf allocation grid divides into sub-unit
+offsets that `lrint()` collapses to zero (AV1 one-pass offsets → `[1,0,…,0]`),
+so the allocation grid step scales with κ (`--grid-step = 0.5·κ`); (3) ffprobe's
+`frame=qp` is empty for h264 (QP export is a decoder private option), so control
+is certified on the bitstream, not the decoded QP.

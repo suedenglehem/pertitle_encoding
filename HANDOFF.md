@@ -621,5 +621,29 @@ wins, peak 41.0 vs 52.1 Mbps; sh3 loop 3995.4 (−0.1%) vs 3903.4, mean +0.55 p0
 +1.06 p01 +0.89 min +1.96, 13/16, peak 34.7 vs 41.4. One-pass CBR: sh4 3223.2,
 sh3 3290.1 — VBV-clean (0 residual violations, 0 encoder warnings), ~81% landing
 (conservative pin side). README CBR section added.
-NEXT unfinished: MVP gaps — scene-cut-aware GOP boundaries, model-unavailable/CPU
-fallback tests, strict mode, media-correctness sweep (see PRD §21).
+FALLBACK/STRICT (2026-12-08, MVP gap #2, PRD 13.2/19, acceptance 8/11): optimize.sh
+gains --fallback heuristic|encoder_default|error, --strict, --device auto|cpu.
+Model invalid/missing: error/strict -> exit 3 ("refusing to pretend"); heuristic ->
+zero offsets on the SAME actuator wiring (BASE auto pinned to 23, model bisection
+skipped); encoder_default -> plain encode, no -vf. device=cpu + *nvenc* -> exit 2
+(GPU-only, explicit rejection, never silent). Strict verification is on the
+BITSTREAM: ffprobe frame=qp is empty for h264 (qp is a decoder private export_qp
+option), so per-GOP control is certified by encoding a PROBE pattern (alternating
++/-AMP offsets, AMP=3 for 1:1 actuators, AMP=4 for flat AV1) vs a zero-offset
+baseline with the SAME -vf wiring, correlating per-GOP log bit-ratios with the
+pattern; corr<=0.4 -> exit 4, no pretending.
+STRICT FINDINGS (measured): zero-offset ROI == no-ROI byte-for-byte (AV1 14303188 B
+identical) — the ROI path is a no-op when offsets are 0; product offsets are often
+tiny (AV1 1.1%/unit vs 1-3% SVT cross-GOP rate-control coupling noise at gop=48:
+product-vs-baseline corr 0.29-0.35 < 0.4) -> verification moved to the strong
+pattern probe. libvpx-vp9 has no ROI adapter -> probe bits flat -> exit 4 (correct).
+Test matrix: T1 model-missing+error exit 3; T2 heuristic exit 0 (report
+fallback:heuristic); T3 encoder_default exit 0; T4 strict+model-missing exit 3;
+T5 strict+libx264 exit 0 controls_applied:yes; strict+libx265 exit 0 yes;
+strict+libsvtav1 sh4/sh3 exit 0 yes (probe ±4 clears the coupling noise; product
+offsets ±1 do not); strict+libvpx-vp9 exit 4; T7 device=cpu+hevc_nvenc exit 2;
+T8 device=cpu+libx264 exit 0 (exposes x264 one-pass +85% landing: model flat
+slope at crf<20, loop calibration is the fix). Report JSON gains fallback +
+controls_applied fields. README fallback/strict section added.
+NEXT unfinished: MVP gaps — scene-cut-aware GOP boundaries, media-correctness sweep
+(dropped frames/timestamps/A-V sync) (see PRD §21).
