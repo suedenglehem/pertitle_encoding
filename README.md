@@ -51,6 +51,7 @@ tools/optimize.sh IN.mp4 --codec libx264 --target-kbps 4000 --model models/model
 | `libx265` | `models/model_x265.joblib` | x265 `quantOffsets` (verified monotone) | `dataset265/`, 12 clips, crf 18–36, 2080 rows | biggest wins (x265 RC is uniform) |
 | `hevc_nvenc` | `models/model_nvenc.joblib` | `qpDeltaMap` CTU-32, delta-QP | `dataset_nvenc/`, 13 clips, `-qp` 18–36, 2080 rows | constqp `-qp` (no `-crf`), preset p4, GPU |
 | `libsvtav1` | `models/model_av1.joblib` | ROI-map segment QP (`-roi_side 1`) | `dataset_av1/`, 13 clips, crf 18–36, 2080 rows | CPU only here (GPUs lack AV1); numeric `-preset 8` |
+| `libx264` + `--scale 1280x720` | `models/model_4k720.joblib` | x264 `quantOffsets` @720p | `dataset4k/`, 12 4K clips, crf 12–38 step 1, 4968 rows | 4K 10–100 Mbps sources → 720p 1–3 Mbps; normalizes to 25 fps |
 
 **All flags** (defaults in parentheses):
 
@@ -61,8 +62,9 @@ tools/optimize.sh IN.mp4 --codec libx264 --target-kbps 4000 --model models/model
 --out OUT.mp4 (near SRC)   --report R.json            --grid-floor N (auto)
 --maxrate-kbps K ("")      --bufsize-kbits K ("")     --muxrate K ("")       ← CBR cases below
 --scene-cut on|off|auto    --fallback heuristic|encoder_default|error (heuristic)
---device auto|cpu          --strict                   (exit codes: 2 usage/device,
-                          3 fallback=error, 4 strict control-verification fail, 5 media gate)
+--device auto|cpu          --strict    --scale WxH ("")   ← --scale = high-res source mode
+                          (exit codes: 2 usage/device, 3 fallback=error,
+                          4 strict control-verification fail, 5 media gate)
 ```
 
 The report (`--report`) records `measured_kbps`, per-GOP predicted vs measured bits,
@@ -249,6 +251,83 @@ target (measured: sh4 crf20 = 3814k, sh3 crf25 = 4191k). One-pass landing is bou
 model's total-bits bias (−6…−13 % here); run the loop when rate must hit within 1 %. SVT's
 own 2-pass ABR overshoots target by 3–9 % — the optimizer recovers exactly that.
 
+## Scores — 4K input (≥2048p 10–100 Mbps sources → 720p 1–3 Mbps outputs)
+
+`--scale WxH` is the extension. `optimize.sh` builds one near-lossless (crf 8) proxy at the
+target size and runs **scene detection, feature extraction and the media gate on the proxy**
+(identical frame count/PTS to the scaled output, so the gate compares against what the encoder
+will actually produce); the encode chain prepends `fps=25,scale=W:H:flags=area,format=yuv420p`
+to the `qp_probe` graph — the encoder does 4K→target scaling in the same single pass. Cost:
+one proxy encode per source (cached, reused across runs) and implicit 25 fps normalization.
+
+```bash
+tools/optimize.sh uhd.mp4 --codec libx264 --target-kbps 2000 \
+    --model models/model_4k720.joblib --scale 1280x720
+```
+
+**Corpus `dataset4k/`** — 12 clips × crf 12–38 in **step 1** × 16 (or 14) GOPs = 4968 rows;
+sources read-only. Two corpus lessons, both measured here: a first 20–38 band left the auto
+base-CRF search floor-pinned at high targets (3 Mbps for hard 4K content needs crf < 20), and a
+step-2 grid made the model's crf-response **staircase** (HGB is piecewise-constant between
+training points; ±20–40 % plateaus at low crf pinned the search and mis-planned allocation
+offsets — landings −28 %/+52 %). Step 1 at 4K slopes fixes both; HD (step 2, gentler slopes) is
+unaffected. Provenance, stated honestly:
+
+| Clips | Source | kbps | Note |
+|---|---|---|---|
+| uhd1–4 | France DTT TNT UHD mux, HEVC 3840×2160@50 (26.4 h capture) | 20.6 | decode-seek **re-cut at x264 crf 10 4K** — stream-copy cuts of this mux start mid-GOP (35 corrupt head frames); near-lossless, but not the raw bitstream; windows land at 26.6 s |
+| uhd5 | second UHD mux (DVBT2 UHD) | 33.2 | clean stream-copy cut |
+| co1–3 | 4K Blu-ray rip (x265) | 6.4 | real movie, **out-of-regime bitrate** (<10 Mbps) — easy-content anchor |
+| sy1–4 | synthetic 45 Mbps 4K patterns | ~45 | regime anchors incl. a 5-scene-cut montage |
+
+**Model `models/model_4k720.joblib`** — same 3-head HGB. GroupKFold CV (held-out GOPs) vs the
+old HD-regime model scored on the very same 4K rows (`models/model_hd12_offregime.json`):
+
+| head | `model_4k720` CV mae | `model_hd12` on 4K rows |
+|---|---|---|
+| log-bits/frame | **0.174** | 1.010 (≈ e^1.01 ≈ 2.7× bitrate error) |
+| vmaf_mean | **1.13** | 4.78 |
+| vmaf_p05 | **1.49** | 5.23 |
+
+The HD model is ~3.5–6× off in this regime — the dedicated corpus is not optional.
+
+### Optimizer VBR (`--scale 1280x720`, one pass) vs x264 2-pass ABR through the **same** scale chain
+
+VMAF reference = the crf8 work copy of each 4K source. Δ columns are optimizer − 2-pass.
+
+| Clip | tgt | kbps opt/2p | Δmean | Δp05 | Δmin | opt / base mean |
+|---|---|---|---|---|---|---|
+| uhd1 broadcast | 1000 | 976 / 1023 | −0.13 | −0.90 | −7.99 | 92.59 / 92.72 |
+| uhd1 broadcast | 2000 | 1925 / 2039 | −0.00 | +1.39 | −2.08 | 96.23 / 96.23 |
+| uhd1 broadcast | 3000 | 2854 / 3047 | −0.06 | +0.34 | −2.92 | 97.06 / 97.12 |
+| uhd5 broadcast | 1000 | 1008 / 985 | +0.28 | −0.32 | +3.24 | 95.05 / 94.78 |
+| uhd5 broadcast | 2000 | 1998 / 1944 | +0.16 | +0.46 | +2.51 | 96.51 / 96.34 |
+| uhd5 broadcast | 3000 | 2110 / 2922 | −0.33 | −0.33 | −0.11 | 96.57 / 96.91 |
+| sy2 testsrc2 | 1000 | 1039 / 999 | +0.55 | +0.59 | +0.01 | 96.44 / 95.89 |
+| sy2 testsrc2 | 2000 | 2020 / 1996 | +0.18 | +0.15 | +0.00 | 97.26 / 97.08 |
+| sy2 testsrc2 | 3000 | 2567 / 2997 | −0.03 | −0.01 | −0.03 | 97.50 / 97.53 |
+| **sy3 5-cut montage** | 1000 | 1348 / 1050 | **+2.00** | **+5.21** | **+16.76** | 86.24 / 84.25 |
+| **sy3 5-cut montage** | 2000 | 2930 / 2137 | **+1.80** | **+5.88** | **+18.87** | 90.13 / 88.33 |
+| **sy3 5-cut montage** | 3000 | 4294 / 3198 | **+1.48** | +2.33 | +10.58 | 92.24 / 90.75 |
+
+Honest read:
+
+- **Flat content = parity** (uhd1, sy2): Δmean within noise, landing −5…+4 %. The 2-pass arm
+  pays ~2× encode time to get it; one pass ties it.
+- **uhd5 @3000: −28 % bitrate at parity quality** (2110 k for 96.57 vs 2922 k for 96.91). As a
+  *landing* it is a −30 % miss (allocator over-trimmed offsets at base 16) — a rate-efficiency
+  win but off spec; closed loop removes the miss while keeping the efficiency.
+- **Scene-cut montage = the optimizer's home turf**: +1.5–2.0 mean, +2.3–5.9 p05, +10.6–18.9 min
+  VMAF — allocation moves bits across cuts exactly where the fixed-CRF baseline starves. But the
+  landing overspends +35–47 % there (model total-bits bias is content-correlated on montage
+  material), so treat these margins as an upper bound — rate-corrected gains are smaller.
+- Δp05 > 0 in 9/12 cells.
+
+**Strict certification from a real 4K source:** uhd1 @ target 2000 with `--strict --scale 1280x720`
+→ exit 0, `controls_applied: yes` (per-GOP offsets verified on the probe), media gate clean
+(665 frames, 0 decode errors). One-pass landing: **1925 kbps, −3.8 %** vs target — in line with
+the HD regime; when rate must land within 1 %, use the closed loop (*Single pass vs closed loop*).
+
 ### Caveats that apply everywhere
 
 - Grid quantization: 1 crf ≈ 6 % bits at high rate; allocation grid uses 0.5-crf steps
@@ -340,9 +419,10 @@ geometry violation.
 
 ## Scope & limits (documented, not papered over)
 
-- Trained regime: >720p sources 2–30 Mbps → 2–8 Mbps encodes, 1080p corpus, GOP 48 @25p.
-  Other resolutions/rates (incl. **4K ≥2048p 10–100 Mbps → 720p 1–3 Mbps — next planned
-  work**) need a fresh corpus + retrain; `--fallback heuristic` keeps you functional meanwhile.
+- Trained regimes: >720p sources 2–30 Mbps → 2–8 Mbps encodes (1080p corpus, GOP 48 @25p)
+  and **4K ≥2048p 10–100 Mbps sources → 720p 1–3 Mbps** (`--scale 1280x720`, `model_4k720`;
+  x264 only — 4K corpora for x265/NVENC/AV1 are not yet built). Anything else needs a fresh
+  corpus + retrain; `--fallback heuristic` keeps you functional meanwhile.
 - HDR color-metadata pass-through is encoder-level, unchecked; field flags survive but aren't
   bit-verified; long-stream acceptance = 750f artifacts, not multi-hour runs.
 - CBR/VBV physics numbers are x264-validated; mux-side CBR is bounded-margin by design

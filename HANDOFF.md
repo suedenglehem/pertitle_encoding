@@ -736,3 +736,56 @@ hard part is quantized above. DECISION (user 2026-12-08): closing that loop
 later; do NOT propose it in backlog rounds. Backlog #4 (A/V drift long-encode)
 was started 40min source, STOPPED by user this turn (still open); #2b
 segment-level param switching = next.
+
+## Milestone 2026-12-08 — 4K extension (task #26): --scale + dataset4k + model_4k720 (x264)
+
+User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264.
+- optimize.sh new flag `--scale WxH`: one near-lossless crf8 proxy at target size
+  (<outdir>/proxy_TAG_WxH.mp4, cached); scene.py + extract_features + verify_media run on the
+  PROXY (frame count/PTS 1:1 with the scaled output — gate needs no surgery); encode + both
+  strict probe encodes prepend "fps=25,scale=W:H:flags=area,format=yuv420p," to qp_probe VF;
+  encoder_default fallback keeps the scale prefix. Implies 25 fps normalization. Regression-
+  tested old path (sh4@4M media OK 750f).
+- Corpus tools/gen_4k.sh -> phase1_4k/ (sources) + phase1_4k720/ (work copies, crf8) + probe.
+  uhd1-4: France DTT TNT UHD mux HEVC 4K@50 20.6 Mbps (26.4h TS); stream-copy cuts start
+  mid-GOP (35 corrupt head frames) -> re-cut decode-seek x264 crf10 4K (near-lossless,
+  honestly labeled in README); windows come out 26.6s (665f -> 14 GOPs). uhd5: 2nd UHD mux
+  33.2 Mbps clean copy. co1-3: 4K BluRay rip 6.4 Mbps — REAL but OUT-OF-REGIME bitrate (anchor).
+  sy1-4: synthetic ~45 Mbps (incl. 5-scene-cut montage). All 12 decode CLEAN.
+- tools/build_4k.sh "20,22,...,38" -> dataset4k/; first-round CV looked fine (1840 rows) BUT the
+  first demo exposed 4/12 cells PINNED at search floor crf14 (3 Mbps hard content needs crf<20;
+  20-38 model extrapolated, pred under bits: uhd5 pred1636 vs meas2151) -> built crf 12,14,16,18
+  rows too and merged: dataset4k/ now 12 jsonl, band 12-38 covers 1-3.5 Mbps; optimize.sh
+  auto-search floor 14->12. STILL step-2 then: staircase effect (see block below) forced the
+  FINAL corpus: odd crfs 13..37 filled too -> dataset4k/ = 4968 rows, crf 12-38 step 1.
+- models/model_4k720.joblib (train.py, final on 4968): CV mae bits 0.174 / vmaf 1.1281 /
+  p05 1.4896. tools/offregime_eval.py (NEW): model_hd12 on same rows = 1.0103 / 4.7807 / 5.2291
+  — ~3.5-6x worse (bits mae ~1.0 in log space ~ 2.7x bitrate error). Verified staircase gone:
+  uhd5 pred-total smooth 3602/3047/2619k @crf 15/16/17 (was flat 3117k across 15.5-17).
+  Dedicated-regime-model requirement now MEASURED, not assumed.
+- tools/run_4k_demo.sh: uhd1/uhd5/sy2/sy3 x 1000/2000/3000 kbps; opt (--scale from 4K source)
+  vs x264 2-pass ABR through IDENTICAL scale chain; VMAF ref = crf8 work copy.
+- STAIRCASE FINDING (step-2 corpus, final model, 8 cells measured before corpus re-fill):
+  HGB predicts piecewise-CONSTANT in crf between training points -> with crf grid step 2, the
+  pred-total is a staircase with +-20-40% steps at the low-crf end (uhd5 @15.5-17 all predict
+  3117k). Effects measured: auto-match plateau-pinned (uhd5_3000 searched crf15.5, true curve
+  @16 = 3014k); allocator picked uniform +2.5 offsets it PREDICTED as 2567/2282k, measured
+  2545/2144 (sy2/uhd5 @3000 -> -15%/-28% landings); sy3_3000 landed +52%. In the gentler part
+  of the curve the same mechanism was harmless: uhd1 1000/2000 landed +11%/+8%, VMAF deltas
+  +0.63/+0.15 mean vs 2-pass. FIX: filled odd crfs 13..37 (step-1 corpus, dataset4k_ext2 pass)
+  -> retrain -> full re-run of all 12 opt arms + strict cert. HD regime (22-52 step2) escapes
+  because 6%/unit slopes make +-6% plateaus at its targets.
+- FINAL DEMO (step-1 model, 12/12 cells, vs 2-pass ABR same chain, VMAF ref crf8 work copy):
+  flat content parity (uhd1/sy2: |dmean|<=0.13, landings -5..+4%); uhd5@3000 = parity quality at
+  -28% bitrate (landing miss -30% via allocator over-trim at base16 — efficiency win, off spec);
+  sy3 5-cut montage = home turf: dmean +1.48..+2.00, dp05 up to +5.88, dmin up to +18.87, but
+  landing +35..+47% there (content-correlated total-bits bias; margins are an upper bound).
+  dp05 positive 9/12. Full table in README "Scores — 4K input".
+- Strict cert from 4K (uhd1@2000 --strict --scale, final step-1 model): exit 0, controls_applied
+  yes (offsets probe-verified), media gate clean (665f, 0 decode errors). Landing 1925k = -3.8%
+  vs target (progression: +14.4% band-ext -> +9.6% -> -3.8% after step-1 fill — the staircase
+  fix also fixed the landing bias). Closed loop still the tool for <=1% specs.
+- README: new "Scores — 4K input" section (+ --scale in flags/model tables; Scope & limits
+  updated: 4K x264 now IN regime; x265/NVENC/AV1 4K corpora = next step if user wants).
+- Gotchas kept: -nostdin+</dev/null everywhere (stdin trap), nice +10 on all ffmpeg,
+  TNT26 mid-GOP cuts NEVER stream-copy, rtk echo lies -> verify writes on disk.

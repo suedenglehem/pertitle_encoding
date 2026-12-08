@@ -7,7 +7,8 @@
 # Usage: optimize.sh SRC.mp4 --codec libsvtav1 --target-kbps 4000 \
 #            [--model models/model_av1.joblib] [--gop 48] [--base-crf auto] \
 #            [--objective mean|log] [--p05-weight 0.0] [--kappa auto] \
-#            [--preset auto] [--out OUT.mp4] [--report REPORT.json]
+#            [--preset auto] [--out OUT.mp4] [--report REPORT.json] \
+#            [--scale 1280x720]   # high-res (4K) input: downscale at encode+proxy
 set -euo pipefail
 
 F=/dd2/andrei/ffmpeg-docker/ffmpeg-src
@@ -21,7 +22,7 @@ SRC=""; CODEC="libsvtav1"; TARGET=4000; MODEL=/dd2/andrei/pertitle/models/model_
 GOP=48; BASE="auto"; OBJ=mean; P05W=0.0; KAPPA="auto"; PRESET="auto"
 OUT=""; REPORT=""; GRIDF="auto"; MAXRATE=""; BUFSIZE=""; MUXRATE=""
 FALLBACK=heuristic   # model unavailable/invalid: heuristic|encoder_default|error (PRD 13.2)
-STRICT=0; DEVICE=auto
+STRICT=0; DEVICE=auto; SCALE=""   # --scale WxH: high-res (4K) input -> downscale at encode
 SCENECUT=off         # scene-cut-aware GOP boundaries: on|off|auto (PRD 8.3, acceptance 2)
 
 while [[ $# -gt 0 ]]; do case "$1" in
@@ -35,6 +36,7 @@ while [[ $# -gt 0 ]]; do case "$1" in
     --fallback) FALLBACK=$2; shift 2;; --strict) STRICT=1; shift;;
     --device) DEVICE=$2; shift 2;; --scene-cut) SCENECUT=$2; shift 2;;
     --muxrate) MUXRATE=$2; shift 2;;
+    --scale) SCALE=$2; shift 2;;
     -*) echo "unknown option $1" >&2; exit 2;;
     *) SRC=$1; shift;;
 esac; done
@@ -47,6 +49,25 @@ TAG=$(basename "$SRC"); TAG="${TAG%.*}"
 [ -n "$OUT" ]    || OUT=$(dirname "$SRC")/opt1p_${TAG}_${TARGET}_${CODEC}.mp4
 [ -n "$REPORT" ] || REPORT=$(dirname "$SRC")/opt1p_${TAG}_${TARGET}_${CODEC}.json
 FEAT=$(dirname "$OUT")/features_${TAG}.json; OFFJSON=$(dirname "$OUT")/offsets_1p_${TAG}_${TARGET}.json
+mkdir -p "$(dirname "$OUT")" 2>/dev/null || true
+[ -w "$(dirname "$OUT")" ] || { echo "output dir $(dirname "$OUT") not writable — pass --out" >&2; exit 2; }
+
+# --scale WxH (4K sources -> 720p outputs): normalize to WxH@25 once as a
+# near-lossless crf8 PROXY; scene detection, feature extraction AND the media
+# gate run on the proxy (frame count/PTS 1:1 with the scaled output, geometry
+# already matches), and the encode chain applies the identical scale filter.
+VFSCALE=""; GATESRC="$SRC"
+if [ -n "$SCALE" ]; then
+    PROXY=$(dirname "$OUT")/proxy_${TAG}_${SCALE//x/_}.mp4
+    VFSCALE="fps=25,scale=$SCALE:flags=area,format=yuv420p,"
+    if [ ! -s "$PROXY" ]; then
+        echo "== downscale proxy for features/gate ($SCALE)"
+        $FF -y -hide_banner -loglevel error -nostdin -i "$SRC" \
+            -vf "fps=25,scale=$SCALE:flags=area,format=yuv420p" \
+            -c:v libx264 -preset fast -crf 8 -an "$PROXY" </dev/null || exit 2
+    fi
+    GATESRC="$PROXY"
+fi
 
 # scene-cut-aware boundaries (PRD 8.3): detect cuts, build variable-length GOP
 # segments, force keyframes at cut timestamps so encoder structure matches the
@@ -55,7 +76,7 @@ BND=""; CUTSUF=""; FKOPT=""
 if [[ "$SCENECUT" != off ]]; then
     BND=$(dirname "$OUT")/bounds_${TAG}_${TARGET}.json
     echo "== scene-cut detection (mode $SCENECUT)"
-    $PY -I $T/scene.py "$SRC" --mode "$SCENECUT" --gop "$GOP" --out "$BND"
+    $PY -I $T/scene.py "$GATESRC" --mode "$SCENECUT" --gop "$GOP" --out "$BND"
     # cuts = ALL segment-start frames (incl. 0) so the filter's segment index
     # matches the extractor's/allocation's (bisect over bounds incl. 0)
     CUTSUF=$(python3 -I -c "
@@ -87,7 +108,7 @@ if [[ "$CODEC" == *nvenc* ]]; then CRFOPT="-qp"; fi
 if [[ "$CODEC" == libsvtav1 ]]; then ROIFLAG="-roi_side 1"; fi
 
 echo "== features ($TAG, gop $GOP${BND:+, scene segments})"
-nice -n 10 $PY -I $T/extract_features.py "$SRC" $GOP --out "$FEAT" \
+nice -n 10 $PY -I $T/extract_features.py "$GATESRC" $GOP --out "$FEAT" \
     --stats-log $(dirname "$OUT")/stats_${TAG}.log ${BND:+--bounds "$BND"}
 
 # Model availability (PRD 19/13.2): invalid/unavailable model -> deterministic
@@ -113,7 +134,7 @@ feats=json.load(open('$FEAT'))['gops']; nf=json.load(open('$FEAT'))['frames']
 dur=nf/25.0  # video frames / fps: container duration can follow a longer audio stream
 tgt=$TARGET*1000/8*dur
 best,min_d=None,1e30
-for c in np.arange(14.0,44.0,0.5):
+for c in np.arange(12.0,44.0,0.5):
     # segment lengths from features (scene-aware variable GOPs; fixed gop default)
     t=sum(max(np.exp(M['bits'].predict(np.array([fvec.gop_x(c,g)]))[0])*g.get('len',$GOP),1.0) for g in feats)
     d=abs(t-tgt)
@@ -158,8 +179,9 @@ if '$MAXRATE':
     m=sum(o)/len(o); o=[x-m for x in o]   # CBR shape: level is ABR's, offsets are shape
 print(','.join(str(round(max(-51,min(51,x)),2)) for x in o).replace(',','\\\\,'))")
 
-VF="-vf qp_probe=gop=$GOP:offsets=$OFF$CUTSUF"
-[ "$FB" = encoder_default ] && VF=""   # encoder_default: plain encode, no control
+VF="-vf ${VFSCALE}qp_probe=gop=$GOP:offsets=$OFF$CUTSUF"
+if [ "$FB" = encoder_default ]; then   # plain encode, no control (scale kept if set)
+    VF=""; [ -n "$VFSCALE" ] && VF="-vf ${VFSCALE%,}"; fi
 LOGL=warning; [ "$STRICT" = 1 ] && LOGL=info
 echo "== encode (1 pass, applied offsets: $OFF)"
 $FF -y -hide_banner -loglevel "$LOGL" -i "$SRC" -c:v "$CODEC" -preset "$PRESET" \
@@ -168,7 +190,7 @@ grep -ci "vbv\|underflow\|overflow" "$REPORT.enc.log" > "$REPORT.vbvwarn" || tru
 
 # Media correctness (PRD 20/10): frames preserved, clean decode pass, monotone
 # PTS, no drop gaps, geometry match. Strict mode fails on any violation.
-$PY -I $T/verify_media.py "$SRC" "$OUT" --enc-log "$REPORT.enc.log" \
+$PY -I $T/verify_media.py "$GATESRC" "$OUT" --enc-log "$REPORT.enc.log" \
     --json "$REPORT.media.json" || {
     [ "$STRICT" = 1 ] && { echo "strict mode: media-correctness violation (see $REPORT.media.json) — failing" >&2; exit 5; }
     true; }
@@ -208,9 +230,9 @@ print(','.join(['0.0']*n).replace(',','\\\\,'))")
 import json; n=len(json.load(open('$OFFJSON'))['offsets'])
 print(','.join('$AMP.0' if i%2==0 else '-$AMP.0' for i in range(n)).replace(',','\\\\,'))")
     $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v "$CODEC" -preset "$PRESET" \
-        $ROIFLAG $LEVELOPT $VBVOPT $FKOPT -vf "qp_probe=gop=$GOP:offsets=$ZOFF$CUTSUF" -an "$SB" 2>/dev/null
+        $ROIFLAG $LEVELOPT $VBVOPT $FKOPT -vf "${VFSCALE}qp_probe=gop=$GOP:offsets=$ZOFF$CUTSUF" -an "$SB" 2>/dev/null
     $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v "$CODEC" -preset "$PRESET" \
-        $ROIFLAG $LEVELOPT $VBVOPT $FKOPT -vf "qp_probe=gop=$GOP:offsets=$POFF$CUTSUF" -an "$PB" 2>/dev/null
+        $ROIFLAG $LEVELOPT $VBVOPT $FKOPT -vf "${VFSCALE}qp_probe=gop=$GOP:offsets=$POFF$CUTSUF" -an "$PB" 2>/dev/null
     APPLIED=$($PY -I -c "
 import subprocess, os, json, bisect, numpy as np
 FP='$F/ffprobe_g'; env=dict(os.environ, LD_LIBRARY_PATH='$LD_LIBRARY_PATH')
