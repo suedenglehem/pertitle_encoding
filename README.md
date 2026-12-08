@@ -311,3 +311,35 @@ Limitations (documented, not papered over): HDR color-metadata pass-through
 is encoder-level and unchecked here; field-order flags survive the container
 but are not verified bit-exactly; the sweep covers ≤30s clips — "long
 streams" acceptance leans on the 750f phase1 artifacts, not multi-hour runs.
+
+## Mux-side CBR (backlog #3): what ffmpeg's mpegts muxer actually does
+
+`optimize.sh --muxrate K` muxes the output into a strict-bitrate MPEG-TS
+(null padding at K kbps), then `tools/ts_arrival.py` audits it by parsing the
+188-byte packets: null padding structure, elementary-stream byte-rate per 1s
+window (nulls excluded), and **decoder-buffer occupancy** — bytes arriving at
+muxrate pacing vs consumption at PTS. Findings, all measured (x264 sh4, 30s):
+
+- The muxer is a writer, not a pacer: `muxrate` guarantees the *average*
+  (padding is inserted to reach it) but nothing about local arrival. With
+  big margins the padding clumps — a 12% margin on a VBV encode produced a
+  **6.7-second stretch with zero null packets**; a 2.6% margin on open ABR
+  still left 2.2s null deserts.
+- Buffer oscillation tracks the ENCODER, not the muxer: vbv-bufsize 2M→8M
+  doubles the swing (279→521 kB); muxrate choice barely moves it.
+- Tight margin + VBV-shaped encoder is the good regime: bufsize 2M @ muxrate
+  target+2.5% → null gaps p95 = 1 packet, oscillation ≈ 280 kB; the full
+  product path (`--maxrate-kbps 4000 --bufsize-kbits 2000 --muxrate 4100`)
+  lands at 301 kB.
+- Oversubscription is detected, not shipped silently: if the encode measures
+  ≥ the requested muxrate, the container cannot be constant-rate — the report
+  flags `mux.oversubscribed` and prints the minimum honest muxrate.
+
+Rules for broadcast use: run the CBR/VBV path (`--maxrate-kbps`), not open
+ABR; set `--muxrate` to measured+1..2% (remux if the guard fires — the guard
+prints the right value); size the decoder buffer for encoder bufsize + ~1MB.
+What ffmpeg fundamentally can't do here: close the loop — the encoder paces
+against its own VBV model and never sees mux arrival. True content-aware CBR
+would need mux-paced feedback into rate control (or a scheduler that co-designs
+encoder VBV and null pacing), which is why this stays a bounded-margin product,
+not a broadcast multiplexer.

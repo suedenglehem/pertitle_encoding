@@ -701,3 +701,21 @@ limits: HDR metadata pass-through unchecked, field flags not bit-verified,
 long-stream acceptance leans on 750f artifacts.
 MVP gaps: ALL CLOSED. Backlog (user's call): complexity-driven param switching,
 mux-side CBR, A/V drift mux-side.
+
+## Milestone 2026-12-08 — backlog #3 mux-side CBR (tools/ts_arrival.py + --muxrate)
+
+tools/ts_arrival.py: 188B TS parser — null structure, ES 1s-window kbps,
+decoder-buffer occupancy (muxrate-paced arrival vs consumption-at-PTS; PTS
+marker bits '0011'/'11'-flag layout, B-frame sort before searchsorted —
+ground-truthed vs ffprobe). optimize.sh --muxrate K: mpegts mux + audit +
+oversubscription guard (measured >= muxrate -> flag + suggested minimum).
+Measured (x264 sh4 30s): muxrate guarantees average only; padding CLUMPS at
+big margin (12% margin: 6.7s null desert; 2.6% on open ABR: 2.2s); occ swing
+tracks vbv-bufsize (2M->8M: 279->521kB) not muxrate; good regime VBV+2.5%
+margin: osc ~280-300kB (product path --maxrate-kbps 4000 --bufsize-kbits 2000
+--muxrate 4100: 301kB). Verdict: muxer paces by estimate not clock, encoder
+never sees mux arrival = no feedback loop; product stance = bounded-margin
+CBR, documented in README. User called it "a very hard one" — agreed, and the
+hard part is quantized above. Backlog #4 (A/V drift long-encode) was started
+40min source, STOPPED by user this turn (still open); #2b segment-level
+param switching = next.

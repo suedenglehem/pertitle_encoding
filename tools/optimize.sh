@@ -19,7 +19,7 @@ PY=/dd2/andrei/pertitle/.venv/bin/python
 
 SRC=""; CODEC="libsvtav1"; TARGET=4000; MODEL=/dd2/andrei/pertitle/models/model_av1.joblib
 GOP=48; BASE="auto"; OBJ=mean; P05W=0.0; KAPPA="auto"; PRESET="auto"
-OUT=""; REPORT=""; GRIDF="auto"; MAXRATE=""; BUFSIZE=""
+OUT=""; REPORT=""; GRIDF="auto"; MAXRATE=""; BUFSIZE=""; MUXRATE=""
 FALLBACK=heuristic   # model unavailable/invalid: heuristic|encoder_default|error (PRD 13.2)
 STRICT=0; DEVICE=auto
 SCENECUT=off         # scene-cut-aware GOP boundaries: on|off|auto (PRD 8.3, acceptance 2)
@@ -34,6 +34,7 @@ while [[ $# -gt 0 ]]; do case "$1" in
     --maxrate-kbps) MAXRATE=$2; shift 2;; --bufsize-kbits) BUFSIZE=$2; shift 2;;
     --fallback) FALLBACK=$2; shift 2;; --strict) STRICT=1; shift;;
     --device) DEVICE=$2; shift 2;; --scene-cut) SCENECUT=$2; shift 2;;
+    --muxrate) MUXRATE=$2; shift 2;;
     -*) echo "unknown option $1" >&2; exit 2;;
     *) SRC=$1; shift;;
 esac; done
@@ -172,6 +173,21 @@ $PY -I $T/verify_media.py "$SRC" "$OUT" --enc-log "$REPORT.enc.log" \
     [ "$STRICT" = 1 ] && { echo "strict mode: media-correctness violation (see $REPORT.media.json) — failing" >&2; exit 5; }
     true; }
 
+# Mux-side CBR (backlog 3): strict-bitrate MPEG-TS container via -muxrate null
+# padding. The muxer paces by ESTIMATE, not clock — measured (tools/ts_arrival.py):
+# padding clumps at big margins (up to 6.7s without nulls at +12%), while tight
+# margins (1-2%) spread nulls per-packet; decoder-buffer oscillation tracks
+# encoder vbv-bufsize (2M->8M: 279->521kB), not the muxrate. Rule: muxrate =
+# target + 1..2% and size the decoder buffer for bufsize + ~1MB.
+if [ -n "$MUXRATE" ]; then
+    TSOUT="${OUT%.*}.ts"
+    $FF -y -hide_banner -loglevel error -i "$OUT" -c copy -f mpegts \
+        -muxrate "${MUXRATE}k" "$TSOUT" 2>"$REPORT.mux.log" || \
+        echo "WARN: TS mux failed (see $REPORT.mux.log)" >&2
+    [ -f "$TSOUT" ] && $PY -I $T/ts_arrival.py "$TSOUT" --muxrate $((MUXRATE*1000)) \
+        --json "$REPORT.mux.json" >/dev/null || true
+fi
+
 # Strict mode (PRD acceptance 8): verify the control REACHED the encoder with a
 # dedicated PROBE encode: alternating +/-AMP actuator offsets vs a zero-offset
 # baseline, then correlate per-GOP log bit-ratios with the probe pattern. The
@@ -255,6 +271,20 @@ try:
     rep["media"]=json.load(open("$REPORT.media.json"))
 except Exception:
     pass
+if "$MUXRATE":
+    try:
+        rep["mux"]=json.load(open("$REPORT.mux.json"))
+        m=rep["mux"]
+        if kbps >= float("$MUXRATE")*0.99:
+            m["oversubscribed"]=True
+            print(f"WARNING: measured {kbps} kbps >= muxrate $MUXRATE kbps — TS "
+                  f"CANNOT be constant-rate (no null padding possible, buffer "
+                  f"osc {m['occ_osc_kB']}kB). Use --muxrate >= {int(kbps*1.02)}.")
+        else:
+            print(f"mux TS @ {m['muxrate_kbps']}k: buffer osc {m['occ_osc_kB']}kB, "
+                  f"ES p99 {m['es_kbps_p99']}k, null gap max {m.get('null_gap_pkts_max',0)}pk")
+    except Exception:
+        pass
 if "$BND":
     b=json.load(open("$BND"))
     rep["scene_cut"]={"mode":b["mode"],"bounds":b["bounds"],"segments":b["segments"],
