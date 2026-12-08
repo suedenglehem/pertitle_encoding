@@ -15,8 +15,12 @@
 #  - Downscale (and 25 fps normalization, product behavior) engages only when
 #    the source is larger than --target-resolution; both arms get the identical
 #    filter chain in that case. Upscale is never done.
-#  - 4K->720p regime model exists for x264 only (model_4k720); downscaling
-#    h265/av1 tests warn and use the HD-corpus model (documented gap).
+#  - Codecs: --h264=libx264 (CPU), --h265=hevc_nvenc (GPU NVENC, baseline is
+#    1-pass VBR since NVENC p4 has no 2-pass), --av1=libsvtav1 (CPU; 30-series
+#    GPUs have no AV1 NVENC). Both arms always use the SAME encoder.
+#  - 4K->720p regime models: model_4k720 (x264), model_4k720_nvenc,
+#    model_4k720_av1. If a 4K model is missing the script warns and falls
+#    back to the HD-corpus model (rate landing then less tight).
 set -uo pipefail
 F=/dd2/andrei/ffmpeg-docker/ffmpeg-src
 export LD_LIBRARY_PATH=$F/libavutil:$F/libavcodec:$F/libavformat:$F/libavfilter:$F/libswscale:$F/libswresample
@@ -34,7 +38,7 @@ while [ $# -gt 0 ]; do
         --target-bitrate)  TB=$2; shift 2;;
         --target-resolution) RES=$2; shift 2;;
         --h264)            CODEC=libx264; shift;;
-        --h265)            CODEC=libx265; shift;;
+        --h265)            CODEC=hevc_nvenc; shift;;
         --av1)             CODEC=libsvtav1; shift;;
         --tbeg)            TBEG=$2; shift 2;;
         --duration)        DUR=$2; shift 2;;
@@ -67,11 +71,19 @@ if [ "$SW" -gt "$TW" ] || [ "$SH" -gt "$TH" ]; then
     VF="-vf fps=25,scale=$TW:$TH:flags=area,format=yuv420p"
     SCALEARG=(--scale "${TW}x${TH}")
     if [ "$CODEC" = libx264 ]; then MODEL=$P/models/model_4k720.joblib
+    elif [ "$CODEC" = hevc_nvenc ] && [ -f "$P/models/model_4k720_nvenc.joblib" ]; then MODEL=$P/models/model_4k720_nvenc.joblib
+    elif [ "$CODEC" = hevc_nvenc ]; then MODEL=$P/models/model_nvenc.joblib
+         echo "NOTE: no 4K model for hevc_nvenc — using HD model (rate landing less tight)" >&2
+    elif [ "$CODEC" = libx265 ] && [ -f "$P/models/model_4k720_x265.joblib" ]; then MODEL=$P/models/model_4k720_x265.joblib
+    elif [ "$CODEC" = libsvtav1 ] && [ -f "$P/models/model_4k720_av1.joblib" ]; then MODEL=$P/models/model_4k720_av1.joblib
     else MODEL=$P/models/model_$([ "$CODEC" = libx265 ] && echo x265 || echo av1).joblib
-         echo "NOTE: no 4K corpus for $CODEC — using HD model (rate landing less tight)" >&2
+         echo "NOTE: no 4K model for $CODEC — using HD model (rate landing less tight)" >&2
     fi
 else
-    [ "$CODEC" = libx264 ] && MODEL=$P/models/model_hd12.joblib || MODEL=$P/models/model_$([ "$CODEC" = libx265 ] && echo x265 || echo av1).joblib
+    case $CODEC in libx264) MODEL=$P/models/model_hd12.joblib;;
+        hevc_nvenc) MODEL=$P/models/model_nvenc.joblib;;
+        libx265) MODEL=$P/models/model_x265.joblib;;
+        *) MODEL=$P/models/model_av1.joblib;; esac
     [ "$SW" -lt "$TW" ] || [ "$SH" -lt "$TH" ] && echo "NOTE: source ${SW}x${SH} smaller than target — encoding at source res (no upscale)" >&2
 fi
 
@@ -88,13 +100,19 @@ $FF -y -hide_banner -loglevel error -nostdin ${SS[@]+"${SS[@]}"} -i "$SRC" ${TT[
     || err "pre-cut failed"
 
 # --- arm 1: plain 2-pass ABR (no optimisation) --------------------------------
-echo "== arm 1: $CODEC 2-pass ABR @${TB}k -> $OUT1"
+echo "== arm 1: $CODEC ABR @${TB}k -> $OUT1"
 PRESET=medium; [ "$CODEC" = libsvtav1 ] && PRESET=8
-$FF -y -hide_banner -loglevel error -nostdin -i "$INT" -c:v "$CODEC" -preset "$PRESET" \
-    ${VF:+$VF} -b:v ${TB}k -pass 1 -passlogfile "$WORK/ff2pass" -an -f null /dev/null </dev/null
-$FF -y -hide_banner -loglevel error -nostdin -i "$INT" -c:v "$CODEC" -preset "$PRESET" \
-    ${VF:+$VF} -b:v ${TB}k -pass 2 -passlogfile "$WORK/ff2pass" -an "$OUT1" </dev/null \
-    || err "arm 1 encode failed"
+if [ "$CODEC" = hevc_nvenc ]; then
+    PRESET=p4   # NVENC p4 has no 2-pass; baseline = 1-pass VBR (HD-phase convention)
+    $FF -y -hide_banner -loglevel error -nostdin -i "$INT" -c:v "$CODEC" -preset "$PRESET" \
+        ${VF:+$VF} -b:v ${TB}k -an "$OUT1" </dev/null || err "arm 1 encode failed"
+else
+    $FF -y -hide_banner -loglevel error -nostdin -i "$INT" -c:v "$CODEC" -preset "$PRESET" \
+        ${VF:+$VF} -b:v ${TB}k -pass 1 -passlogfile "$WORK/ff2pass" -an -f null /dev/null </dev/null
+    $FF -y -hide_banner -loglevel error -nostdin -i "$INT" -c:v "$CODEC" -preset "$PRESET" \
+        ${VF:+$VF} -b:v ${TB}k -pass 2 -passlogfile "$WORK/ff2pass" -an "$OUT1" </dev/null \
+        || err "arm 1 encode failed"
+fi
 
 # --- arm 2: per-GOP optimizer -------------------------------------------------
 echo "== arm 2: optimize.sh ($CODEC, ${MODEL##*/}) -> $OUT2"

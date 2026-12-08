@@ -8,3 +8,6 @@ phase1/*.json
 phase1/*.mkv
 phase1/*.stats
 dataset*/_*/
+phase1_4k/*.mp4
+phase1_4k720/*.mp4
+phase1_720act/*.mp4

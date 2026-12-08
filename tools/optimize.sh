@@ -126,6 +126,14 @@ fi
 
 if [[ "$BASE" == auto && "$FB" == ok ]]; then
     echo "== base crf auto-match (model-predicted total = ${TARGET} kbps)"
+    # search floor = bottom of the codec's TRAINED band (pinning above it starves
+    # high targets; measured: sh4-action@720p/4000k needed qp ~11, floor was 12)
+    case "$CODEC" in
+        *nvenc*)   SF=8.0 ;;   # dataset4k_nvenc(_low): qp 8-42
+        libsvtav1) SF=16.0 ;;  # dataset4k_av1: crf 16-52
+        libx265)   SF=18.0 ;;  # dataset265: crf 18-36
+        *)         SF=12.0 ;;  # dataset4k / model_4k720: crf 12-38
+    esac
     BASE=$($PY -I -c "
 import json,sys,numpy as np,joblib
 sys.path.insert(0,'$T'); import fvec
@@ -134,7 +142,7 @@ feats=json.load(open('$FEAT'))['gops']; nf=json.load(open('$FEAT'))['frames']
 dur=nf/25.0  # video frames / fps: container duration can follow a longer audio stream
 tgt=$TARGET*1000/8*dur
 best,min_d=None,1e30
-for c in np.arange(12.0,44.0,0.5):
+for c in np.arange($SF,44.0,0.5):
     # segment lengths from features (scene-aware variable GOPs; fixed gop default)
     t=sum(max(np.exp(M['bits'].predict(np.array([fvec.gop_x(c,g)]))[0])*g.get('len',$GOP),1.0) for g in feats)
     d=abs(t-tgt)

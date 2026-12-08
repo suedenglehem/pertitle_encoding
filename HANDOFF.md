@@ -805,3 +805,51 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
   av1 scaled 4s@4000: opt −31% (same cause); h264 no-scale 4s@3000: opt −9.0%
   (in-regime; plain ABR −26.6% on the tiny 4s window).
 - Fixed during smoke: mktemp template `$XXXXXX` expanded as var under set -u.
+
+## IN PROGRESS 2026-12-08 — 4K corpora for x265 + AV1 (user request)
+  STATUS: build STOPPED by user 18:59 (~47 min in, no jsonl written yet; 890M stale
+  work dirs in dataset4k_x265/). Resume: re-run tools/build_4k_codec.sh as below.
+  UNCOMMITTED at save time: tools/test.sh (4K x265/av1 model wiring), tools/
+  build_4k_codec.sh (new), HANDOFF.md. Committed/pushed tip = 3583949 (test.sh v1).
+- Background job bypbozg7w: tools/build_4k_codec.sh libx265 medium crf 14-40 step 1
+  -> dataset4k_x265/, then libsvtav1 preset 8 crf 16-52 step 1 -> dataset4k_av1/.
+  Same phase1_4k720 work copies as dataset4k; -P4, resumable, log /tmp/corpus4k/all.log.
+- Bands from measured probe (not guessed): 1-4 Mbps needs x265 crf ~17.5-34,
+  AV1 p8 crf ~19-48.5 across uhd1/co1/sy1; step-1 grid from day one (staircase).
+- NEXT after builds: train models/model_4k720_x265.joblib + model_4k720_av1.joblib
+  (train.py dataset4k_X/*.jsonl --out ...); offregime_eval.py old-vs-new; rerun the
+  failing smoke cells (sh4->720p h265/av1 4s@4000: was -64%/-31%); test.sh already
+  rewired to pick the new models w/ fallback; README + commit/push on user OK.
+- PIVOT (user): encode on RTX 3080 Ti -> h265 path = hevc_nvenc (test.sh --h265,
+  baseline 1-pass VBR p4; AV1 stays CPU, 30-series has no AV1 NVENC; training stays
+  CPU HGB — GPU MLP lost to HGB).
+- NVENC corpus DONE 12/12 (dataset4k_nvenc, qp 14-42 step1, 5336 rows);
+  model_4k720_nvenc CV bits .2216/vmaf 1.110/p05 1.563; offregime old nvenc model:
+  bits mae 1.0119 (4.6x worse) — proves the -64% landing cause.
+- BAND GAP FOUND (measured): sh4(1080p action)->720p @4000k needs qp ~11; band
+  14-42 pinned base_crf at search floor 12 -> still -49%. FIX: fill qp 8-13
+  (dataset4k_nvenc_low, task b5rel0i4t) -> retrain on BOTH dirs -> rerun cell.
+  uhd1@2000 cell: +28.6% (in-band, 5-GOP loose landing).
+- Contention finding: extract_features (signalstats) dies under multi-clip load
+  (ffmpeg exit 1, stderr hidden by build_dataset.run()); co* clips survive, uhd/sy
+  fail. Fix = tools/fill_corpus.sh multi-pass -P2 self-healing fill. AV1 at 5/12
+  (task bk6tyyrps).
+
+## PROGRESS 2026-12-08 late — floor fix + cell reruns + action-corpus extension
+- optimize.sh auto-match SEARCH FLOOR now codec-dependent (case "$CODEC": nvenc 8.0,
+  svtav1 16.0, x265 18.0, x264 12.0 = each model's trained band bottom). Measured
+  effect sh4->720p 4s@4000: landing -50.3% -> -20.7% (base crf 18, pred 4534 vs
+  meas 3174; plain ABR +0.4%). VMAF vs near-lossless ref: opt 97.92 @3174k vs
+  plain 98.12 @4015k (-21% bitrate for -0.19 VMAF).
+- REMAINING sh4 gap = CONTENT-regime, not band: corpus is 4K-sourced clips only
+  (co/sy/uhd); 1080p-action->720p @high-qp corner over-predicts bits ~1.4x.
+  FIX IN FLIGHT: dataset4k_nvenc_action (sh1-5 scaled 720p crf8 in phase1_720act/,
+  qp 8-42, 3080 Ti via CUDA_VISIBLE_DEVICES=1, task bde8nrhcp) -> retrain v3 -> rerun.
+- Demo-scale cell uhd1 4K full 26s ->720p @2000 NVENC: opt +1.9% (2038.5k, pred
+  2132.9) vs plain ABR +10.9% — floor fix + full-band model lands on target.
+- AV1 corpus: fill resumes self-healing (tasks bk6tyyrps->b04zrb244), 9/12 at 23:2x
+  (uhd2-5 in flight). NOTE: fill_corpus wrapper "exit 0" is the trailing tail, not
+  the fill — check FILL_COMPLETE line, not task exit.
+- fill_corpus.sh gained optional 6th arg CLIPDIR (default phase1_4k720).
+- UNCOMMITTED: tools/test.sh (post-v1 wiring), tools/optimize.sh (floor), tools/
+  fill_corpus.sh, tools/build_4k_codec.sh, HANDOFF.md. Tip = 3583949.
