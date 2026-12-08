@@ -34,6 +34,10 @@ CODEC=${CODEC:-libx264}   # libx265 for the h265 phase (qp_probe ROI -> libx265 
 # NVENC ignores -crf (hevc_nvenc has no crf private option); its constqp knob is -qp.
 CRFOPT="-crf"
 if [[ "$CODEC" == *nvenc* ]]; then CRFOPT="-qp"; PRESET=p4; fi
+# libsvtav1: qp_probe ROI side data -> SVT-AV1 ROI_MAP_EVENT segment QP delta.
+# Its private "preset" option is the numeric enc_mode (0-13); 8 == medium.
+ROIFLAG=""
+if [[ "$CODEC" == "libsvtav1" ]]; then ROIFLAG="-roi_side 1"; PRESET=8; fi
 BASE_CRF=${BASE_CRF:-28}
 TAG=$(basename "$SRC"); TAG="${TAG%.*}"
 MTAG=$(basename "$MODEL" .joblib)
@@ -77,7 +81,7 @@ o=json.load(open('$OFFJSON'))['offsets']
 print(','.join(str(round(max(-51,min(51,x)),2)) for x in o).replace(',','\\\\,'))")
     IT=$W/optloop_${TAG}_it$ITER.mp4
     $FF -y -hide_banner -loglevel warning -i "$SRC" -c:v $CODEC -preset "$PRESET" \
-        $CRFOPT $BASE_CRF -vf "qp_probe=gop=$GOP:offsets=$OFF" -an "$IT"
+        $ROIFLAG $CRFOPT $BASE_CRF -vf "qp_probe=gop=$GOP:offsets=$OFF" -an "$IT"
     BITS=$($FP -v quiet -show_entries format=size -of csv=p=0 "$IT")
     DUR=$($FP -v quiet -show_entries format=duration -of csv=p=0 "$IT")
     KBPS=$(python3 -I -c "print(round($BITS*8/$DUR/1000,1))")

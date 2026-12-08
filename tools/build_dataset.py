@@ -29,7 +29,7 @@ def env():
 
 def run(cmd, **kw):
     return subprocess.run(cmd, env=env(), stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, **kw)
+                          stderr=subprocess.DEVNULL, check=True, **kw)
 
 
 def packet_bits_per_gop(path, gop_len):

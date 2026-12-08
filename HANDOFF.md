@@ -531,3 +531,34 @@ x265 corpus: DONE (12 clips, 2080 rows, dataset265/). model_x265 (CV mae bits 0.
 vmaf 1.0, p05 1.39). Task #12 demo PASSED, big margins vs x265 2-pass ABR @4M:
 sh4 4011 vs 4039 kbps, mean +1.07, p05 +1.84, min +2.27, 13/16 GOP wins;
 sh3 3979 vs 4024, mean +2.08, p05 +4.68, min +3.68, 16/16 GOP wins.
+
+## Milestone 2026-12-08 — committed 1c5a293 (pushed origin/tsduck-expansion-eval)
+Codec ladder status: h264 PASSED, x265 PASSED, NVENC h265 PASSED (actuator = 4 ffmpeg
+fixes, branch qpmap-qp-probe, local-only in ffmpeg tree), AV1 = actuator DONE (2026-12-08,
+tree commit 49979d6771), corpus running. CPU-only per user: no NVENC AV1 (host GPUs lack AV1).
+NEXT unfinished: AV1 phase (actuator + corpus + model + demo, same pipeline); backlog
+items 1-4 (VCA CBR, complexity param switching, mux-side CBR, A/V drift mux-side).
+
+AV1 ACTUATOR — WORKING (2026-12-08, Task #15): libsvtav1.c gains `roi_side` option
+(branch qpmap-qp-probe, tree commit 49979d6771, local-only — origin is upstream FFmpeg).
+qp_probe ROI side data -> qoffset (normalized qd*1000/51) recovered as QP delta ->
+per-picture SVT-AV1 ROI_MAP_EVENT (EbPrivDataNode on p_app_private): full-frame segment
+seg_qp[1]=delta on 64x64-SB map, start_picture_number=frame counter. Requires SVT-AV1
+>=1.6 ABI + CRF/CQP rc (rate_control_mode<=1; VBR rejected at init). Events+maps retained
+in a list until close (SVT shallow-copies the pointer, last event stays in force).
+Verified monotone, sh4 1080p preset 8 crf28: off -4 -> 2024.8 kbps, 0 -> 1968.1,
++4 -> 1867.6; VMAF mean 96.51 -> 96.56, min 92.76 -> 92.86 at -4.
+Gotchas: libsvtav1 PRIVATE "preset" is numeric enc_mode 0-13 — `-preset medium` FAILS
+("Undefined constant 'medium'"); use `-preset 8`. build_dataset.py run() had no check=True
+-> silent encode failures; fixed. run_phase2_loop.sh: ROIFLAG=-roi_side 1 + PRESET=8 for
+libsvtav1. Baseline = libsvtav1 2-pass ABR (works; sh4@4M = 4123 kbps, SVT VBR +3% overshoot;
+SVT runs its own gop 161 internally — pipeline treats GOP as 48-frame windows, unchanged).
+AV1 corpus (13 clips hd1-4,sh1-5,sh8-11, -crf 18..36, preset 8, gop 48, dataset_av1/):
+12/13 jsonl written (hd1-4, sh1-5, sh8-10, 160 rows each), sh11 in progress
+(log phase1/av1_corpus.log, watcher on it). USER: after last file -> STOP for machine
+REBOOT (no training); on CORPUS_DONE do commit+push + /savework, nothing else.
+After reboot: train model_av1.joblib (train.py dataset_av1/*.jsonl --out
+models/model_av1.joblib) -> sh4/sh3 loop demos @4M (baselines PRE-CACHED:
+phase1/base_sh4_4000_libsvtav1.mp4 4123kbps, base_sh3_4000_libsvtav1.mp4,
+vmaf_base_sh4_4000.json, vmaf_base_sh3_4000.json) -> README numbers -> commit/push.
+ffmpeg processes must run nice +10 from 2026-12-07 (user rule, in memory).
