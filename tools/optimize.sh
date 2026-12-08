@@ -165,6 +165,13 @@ $FF -y -hide_banner -loglevel "$LOGL" -i "$SRC" -c:v "$CODEC" -preset "$PRESET" 
     $ROIFLAG $LEVELOPT $VBVOPT $FKOPT $VF -an "$OUT" 2>"$REPORT.enc.log"
 grep -ci "vbv\|underflow\|overflow" "$REPORT.enc.log" > "$REPORT.vbvwarn" || true
 
+# Media correctness (PRD 20/10): frames preserved, clean decode pass, monotone
+# PTS, no drop gaps, geometry match. Strict mode fails on any violation.
+$PY -I $T/verify_media.py "$SRC" "$OUT" --enc-log "$REPORT.enc.log" \
+    --json "$REPORT.media.json" || {
+    [ "$STRICT" = 1 ] && { echo "strict mode: media-correctness violation (see $REPORT.media.json) — failing" >&2; exit 5; }
+    true; }
+
 # Strict mode (PRD acceptance 8): verify the control REACHED the encoder with a
 # dedicated PROBE encode: alternating +/-AMP actuator offsets vs a zero-offset
 # baseline, then correlate per-GOP log bit-ratios with the probe pattern. The
@@ -244,6 +251,10 @@ rep={"src":"$SRC","codec":"$CODEC","preset":"$PRESET","base_crf":float("$BASE"),
      "crfs_effective":[round(c,2) for c in crfs],
      "pred_bits_gop":[round(p) for p in pred],
      "meas_bits_gop":[meas.get(i) for i in range(len(pred))]}
+try:
+    rep["media"]=json.load(open("$REPORT.media.json"))
+except Exception:
+    pass
 if "$BND":
     b=json.load(open("$BND"))
     rep["scene_cut"]={"mode":b["mode"],"bounds":b["bounds"],"segments":b["segments"],

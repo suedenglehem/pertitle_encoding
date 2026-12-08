@@ -682,6 +682,22 @@ scene+strict x264 yes, fixed strict yes (offsets bit-identical to committed
 matrix), fixed non-strict regression exact. README scene section added
 (mechanism, cuts-incl-0 gotcha, honest quality note). ffmpeg tree: cuts option
 committed local-only on qpmap-qp-probe.
-NEXT: media-correctness sweep (dropped frames/timestamps/A-V sync) = last MVP
-gap. Backlog (user's call): complexity-driven param switching, mux-side CBR,
-A/V drift mux-side.
+
+## Milestone 2026-12-08 — media-correctness sweep (PRD 20, acceptance 10) — last MVP gap CLOSED
+
+tools/verify_media.py (new): decode-pass clean, frame count preserved, PTS
+monotone, source-relative gap check (source-inherent VFR/TS discontinuities
+pass through; encoder-introduced gaps fail), duration ±1.5f, w/h/pix_fmt hard
+check, encoder-log marker scan; wired into optimize.sh (report.media + strict
+exit 5). media_sweep.sh results, all through the strict gate: 25p/29.97/59.94
+(360f@6.006s), 10-bit (no pix_fmt downgrade), 4:2:2, burned box, fade+white
+flash, 50i interlaced, VFR (warn-only by design), MPEG-TS 8s pts discontinuity
+preserved, phase1 committed artifacts (x264-CBR/loop/NVENC/SVT-AV1, 750f clean).
+A/V sync via recommended `-c:a copy` mux: start diff 0.000s, dur diff 0.000s.
+Negative controls FAIL correctly (truncated→exit 1 clean line — verifier had a
+crash bug here, fixed; half-res→geometry violation). Verifier also caught its
+own over-strict gap rule on the TS case → made source-relative. Documented
+limits: HDR metadata pass-through unchecked, field flags not bit-verified,
+long-stream acceptance leans on 750f artifacts.
+MVP gaps: ALL CLOSED. Backlog (user's call): complexity-driven param switching,
+mux-side CBR, A/V drift mux-side.

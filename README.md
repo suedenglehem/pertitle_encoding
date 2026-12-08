@@ -282,3 +282,32 @@ sh3 scene 5250.7 vs 5006.4, mean 93.16 vs 93.38. Cut-aligned frames
 keyframe cost on few-cut, moderate-heterogeneity clips. Scene mode pays
 where cuts coincide with large complexity jumps (corpus candidates:
 clip2 ratio 5.0, real5 66); on uniform content keep `--scene-cut off`.
+
+## Media correctness (PRD 20, acceptance 10)
+
+`tools/verify_media.py SRC OUT [--enc-log L] [--json J]` — gates every
+`optimize.sh` run (strict mode: any violation → exit 5): full decode pass
+(decoder compatibility), frame count preserved, PTS strictly monotone, no
+new drop gaps, duration match ≤1.5 frames, width/height/pix_fmt unchanged.
+Gap threshold is source-relative: a source-inherent discontinuity (VFR,
+MPEG-TS pts gap) passes through untouched; only gaps the encoder *introduces*
+fail. Encoder-log scan for dropped/duplicate/non-monoton markers feeds the
+report (`report.media`).
+
+Sweep (`tools/media_sweep.sh`, all through the strict gate on 6s synthetics):
+progressive 25p/29.97/59.94 (360f exact at 6.006s), 10-bit (yuv420p10le
+preserved — no silent downgrade), 4:2:2, burned-in graphics box, fade-in/out
++ 1-frame white flash, 50i interlaced (fps=50,interlace), VFR setpts warp
+(warn-only as designed), MPEG-TS with a genuine 8s pts discontinuity
+(preserved, not flagged, not "fixed"), and committed phase1 artifacts across
+x264-CBR / optimizer-loop / NVENC / SVT-AV1 (750f, gap 0.04s, decode clean).
+A/V: product path is video-only by design; recommended `-map 0:v -map 1:a
+-c:a copy` mux lands start diff 0.000s, duration diff 0.000s vs source.
+
+Negative controls prove the gate bites: 60%-truncated file → FAIL exit 1
+(no traceback), half-res rescale → FAIL width/height violation.
+
+Limitations (documented, not papered over): HDR color-metadata pass-through
+is encoder-level and unchecked here; field-order flags survive the container
+but are not verified bit-exactly; the sweep covers ≤30s clips — "long
+streams" acceptance leans on the 750f phase1 artifacts, not multi-hour runs.
