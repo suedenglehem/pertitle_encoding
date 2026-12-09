@@ -52,6 +52,8 @@ tools/optimize.sh IN.mp4 --codec libx264 --target-kbps 4000 --model models/model
 | `hevc_nvenc` | `models/model_nvenc.joblib` | `qpDeltaMap` CTU-32, delta-QP | `dataset_nvenc/`, 13 clips, `-qp` 18–36, 2080 rows | constqp `-qp` (no `-crf`), preset p4, GPU |
 | `libsvtav1` | `models/model_av1.joblib` | ROI-map segment QP (`-roi_side 1`) | `dataset_av1/`, 13 clips, crf 18–36, 2080 rows | CPU only here (GPUs lack AV1); numeric `-preset 8` |
 | `libx264` + `--scale 1280x720` | `models/model_4k720.joblib` | x264 `quantOffsets` @720p | `dataset4k/`, 12 4K clips, crf 12–38 step 1, 4968 rows | 4K 10–100 Mbps sources → 720p 1–3 Mbps; normalizes to 25 fps |
+| `hevc_nvenc` + `--scale 1280x720` | `models/model_4k720_nvenc.joblib` | `qpDeltaMap` delta-QP @720p | `dataset4k_nvenc/` + `_low/` + `_action/`, 29 files, qp 8–42 step 1, 9240 rows | RTX 3080 Ti (`CUDA_VISIBLE_DEVICES=1`); baseline = 1-pass VBR (NVENC has no 2-pass) |
+| `libsvtav1` + `--scale 1280x720` | `models/model_4k720_av1.joblib` | ROI-map segment QP @720p | `dataset4k_av1/` + `_low/`, 17 files, crf 10–52 step 1, 7288 rows | CPU (30-series NVENC has no AV1); preset 8 |
 
 **All flags** (defaults in parentheses):
 
@@ -328,6 +330,40 @@ Honest read:
 (665 frames, 0 decode errors). One-pass landing: **1925 kbps, −3.8 %** vs target — in line with
 the HD regime; when rate must land within 1 %, use the closed loop (*Single pass vs closed loop*).
 
+### 4K NVENC & AV1 models (`--scale 1280x720`, 2026-12-08/09)
+
+Corpora on the same 4K work copies (`phase1_4k720/`) plus 1080p-action clips scaled to 720p
+(`phase1_720act/`, sh1–5): `dataset4k_nvenc/` (qp 14–42) + `_low/` (qp 8–13) + `_action/`
+(qp 8–42) = 9240 rows, encoded on an RTX 3080 Ti; `dataset4k_av1/` (crf 16–52) + `_low/`
+(crf 10–15) = 7288 rows, CPU. Band gaps were closed by measurement twice (low-qp fill after a
+floor-pin symptom; low-crf fill after a band-floor landing). `tools/fill_corpus.sh` is the
+self-healing builder: under multi-clip load NVENC sporadically emits 0-byte encodes and
+`extract_features` exits 1 (both succeed standalone — contention only), so passes retry
+stragglers; `JOBS=1` (serial) is the regime that converges.
+
+| head | nvenc CV mae | old `model_nvenc` on 4K rows | av1 CV mae | old `model_av1` on 4K rows |
+|---|---|---|---|---|
+| log-bits/frame | **0.2084** | 1.0119 (≈ 2.7× bitrate error) | **0.3418** | 1.4082 (≈ 4.1× bitrate error) |
+| vmaf_mean | **0.999** | 5.234 | **0.885** | 4.948 |
+| vmaf_p05 | **1.406** | 6.669 | **1.295** | 6.224 |
+
+Fair A/B via `tools/test.sh` (both arms encode the same crf8 pre-cut; plain = 1-pass VBR for
+NVENC, 2-pass ABR for AV1):
+
+| Cell | plain vs target | optimizer vs target | quality |
+|---|---|---|---|
+| uhd1 4K 26 s → 720p @2000, nvenc | +10.9 % | **+1.9 %** | lands on target, 14-GOP offsets active |
+| uhd1 4K 26 s → 720p @2000, av1 | −0.9 % | **+3.6 %** | lands on target |
+| sh4 1080p 4 s → 720p @4000, nvenc | +0.4 % | −21.4 % | VMAF 97.92 @3144 k vs 98.12 @4016 k — −21 % bitrate for −0.19 VMAF |
+| sh4 1080p 4 s → 720p @4000, av1 | +5.3 % | −19.4 % | VMAF 97.83 @3421 k vs 98.14 @4213 k |
+
+Measured frontier, stated honestly: on short windows of 1080p-action content at high targets the
+bits head **over-predicts the easy-GOP/low-crf corner** (per-GOP pred 259 vs measured 5 kbits —
+the encoder spends ~0 there), so landings under-shoot by 20–38 % while VMAF stays ~equal at
+lower bitrate; at 14-GOP demo scale the anomalies average out and landings hit the target
+(±4 %). The auto-match search floor in `tools/optimize.sh` is codec-dependent — each model's
+trained band bottom (nvenc 8, av1 10, x265 18, x264 12); pinning above it starves high targets.
+
 ### Caveats that apply everywhere
 
 - Grid quantization: 1 crf ≈ 6 % bits at high rate; allocation grid uses 0.5-crf steps
@@ -420,8 +456,9 @@ geometry violation.
 ## Scope & limits (documented, not papered over)
 
 - Trained regimes: >720p sources 2–30 Mbps → 2–8 Mbps encodes (1080p corpus, GOP 48 @25p)
-  and **4K ≥2048p 10–100 Mbps sources → 720p 1–3 Mbps** (`--scale 1280x720`, `model_4k720`;
-  x264 only — 4K corpora for x265/NVENC/AV1 are not yet built). Anything else needs a fresh
+  and **4K ≥2048p 10–100 Mbps sources → 720p 1–8 Mbps** (`--scale 1280x720`; `model_4k720`
+  x264, `model_4k720_nvenc` hevc_nvenc, `model_4k720_av1` libsvtav1 — corpora built
+  2026-12-08/09; x265 4K corpus not built). Anything else needs a fresh
   corpus + retrain; `--fallback heuristic` keeps you functional meanwhile.
 - HDR color-metadata pass-through is encoder-level, unchecked; field flags survive but aren't
   bit-verified; long-stream acceptance = 750f artifacts, not multi-hour runs.

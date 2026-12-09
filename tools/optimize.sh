@@ -130,7 +130,7 @@ if [[ "$BASE" == auto && "$FB" == ok ]]; then
     # high targets; measured: sh4-action@720p/4000k needed qp ~11, floor was 12)
     case "$CODEC" in
         *nvenc*)   SF=8.0 ;;   # dataset4k_nvenc(_low): qp 8-42
-        libsvtav1) SF=16.0 ;;  # dataset4k_av1: crf 16-52
+        libsvtav1) SF=10.0 ;;  # dataset4k_av1 + _low: crf 10-52
         libx265)   SF=18.0 ;;  # dataset265: crf 18-36
         *)         SF=12.0 ;;  # dataset4k / model_4k720: crf 12-38
     esac

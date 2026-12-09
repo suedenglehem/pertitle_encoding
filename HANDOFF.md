@@ -853,3 +853,23 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
 - fill_corpus.sh gained optional 6th arg CLIPDIR (default phase1_4k720).
 - UNCOMMITTED: tools/test.sh (post-v1 wiring), tools/optimize.sh (floor), tools/
   fill_corpus.sh, tools/build_4k_codec.sh, HANDOFF.md. Tip = 3583949.
+
+## 2026-12-09 — v3 retrain + corner diagnosis; COMMITTED b69447b (origin)
+- Action corpus 5/5 via SERIAL fill (JOBS=1 arg added to fill_corpus.sh): 0-byte
+  NVENC encodes + extract_features exits are contention-only (fail under -P2 load,
+  succeed standalone, measured). Serial = converges.
+- model_4k720_nvenc v3: 9240 rows (main+low+action), CV bits 0.2084 (v2 .2228).
+- sh4->720p cells with v3: 4s@4000 -21.4% (per-GOP: 2/3 GOPs exact, easy GOP3
+  285-pred vs 47-meas = 6x over-pred on low-complexity/low-qp corner);
+  full-30s@4000 -38.1% (model UNDER-predicts bits at low qp on 1080p-action:
+  pred@15 ~ meas@18, ~1.4x) -> auto-match picks crf 15, lands 2475k.
+  Framing for README: on this hardest cell the optimizer spends 21-38% under
+  target with near-equal VMAF (97.92@3174 vs plain 98.12@4015); exact-4000 needs
+  better low-qp corner feature coverage (known frontier, NOT a band gap — action
+  corpus covers qp8-42; feature space under-weights 1080p->720p scaled detail).
+- model_4k720_av1 trained (12/12, 6808 rows): CV bits 0.3405; cell -31%->-14.5%;
+  residual = band floor (base pinned crf16 = corpus bottom); low-band fill
+  (crf10-15, sh1-5) in flight -> retrain + rerun.
+- COMMITTED b69447b + pushed origin (pertitle_encoding) tsduck-expansion-eval.
+  ffmpeg_cbr: stray branch there needs UI-side default-branch flip to delete (CLI
+  can't delete default branch, gh absent); remote removed locally.
