@@ -13,8 +13,10 @@ set -euo pipefail
 
 F=/dd2/andrei/ffmpeg-docker/ffmpeg-src
 export LD_LIBRARY_PATH=$F/libavutil:$F/libavcodec:$F/libavformat:$F/libavfilter:$F/libswscale:$F/libswresample
-FF="nice -n 10 $F/ffmpeg_g"
-FP="nice -n 10 $F/ffprobe_g"
+# FFBIN/FPBIN override: run the optimizer against an external ffmpeg
+# (e.g. the static release in ffmpeg-docker/build/static-qp/). Default = tree build.
+FF="nice -n 10 ${FFBIN:-$F/ffmpeg_g}"
+FP="nice -n 10 ${FPBIN:-$F/ffprobe_g}"
 T=/dd2/andrei/pertitle/tools
 PY=/dd2/andrei/pertitle/.venv/bin/python
 

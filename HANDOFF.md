@@ -879,3 +879,40 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
 - COMMITTED b69447b + 56ca342, pushed origin (pertitle_encoding) tsduck-expansion-eval.
   ffmpeg_cbr: stray branch there needs UI-side default-branch flip to delete (CLI
   can't delete default branch, gh absent); remote removed locally.
+  UPDATE 2026-12-09: gh IS installed (/home/andrei/bin/gh, authed suedenglehem);
+  gh api shows ffmpeg_cbr has only `main` now -> stray branch gone. /dd2/andrei/hft.txt
+  (user's "gh token" path) does NOT exist; closest is /home/andrei/hft.tok = HF token
+  (hf_f..., not GitHub). gh's own token (gho_, repo scope) is what release scripts use.
+
+## 2026-12-09 — STATIC RELEASE of ffmpeg + qp_probe (task #32, in flight)
+- Goal (user): "make static release of ffmpeg with this new add-on". Add-on =
+  ffmpeg-src branch qpmap-qp-probe (libavfilter/vf_qp_probe.c incl. cuts mode,
+  + uncommitted doc/libsvtav1 roi_side/mpegtsenc edits).
+- Method: reuse the proven docker static pipeline in /dd2/andrei/ffmpeg-docker/build
+  (all deps static .a, shadow pcs, $ORIGIN/lib RUNPATH, NEEDED gates; build15/16 GREEN).
+  New files: build/ffmpeg-src-qp/ (source export: git archive HEAD + git diff applied),
+  build/ffmpeg-src-qp.rev, build/build_ffmpeg_qp.sh (= build_ffmpeg2.sh minus
+  git-clone/install_vca/--enable-libfdk-xhe-aac/--enable-cuda), build/static-qp.Dockerfile
+  (= static.Dockerfile, last 4 lines swapped), build/build_static_qp.sh (host driver
+  -> build/static-qp/), build/release_static_qp.sh (tag qp-static-vN, asset mode
+  >100MB, GITHUB_TOKEN=$(gh auth token), repo sm_75_120 = jrottenberg-ffmpeg-sm_75_120).
+- Preflight verified: tree configure supports cuda-nvcc/cuvid/nvenc/libnpp/whisper/
+  xevd/svtjpegxs (fdk-xhe-aac NOT -> dropped; --enable-cuda not in help -> dropped);
+  test_ld glob patch target present; whisper 1.7.6 in image >= af_whisper.c's >=1.7.5.
+- Build GREEN after 3 fixes: (1) apt libsdl2 404 (mit.edu lags its index ->
+  Canonical-first + fallback), (2) bare -lmp3lame token (this tree's configure:7398
+  uses check_lib, not pc; master uses pc) -> config.mak .a pin + gate extended,
+  (3) bundled CUDA-12.8 compat libcuda fails cuInit on 615.78 driver
+  (CUDA_ERROR_SYSTEM_DRIVER_MISMATCH, measured) -> release ships NO libcuda in
+  lib/, system driver libcuda used (CUDA-12.8 runtime is minor-ver-compatible
+  with 12.x+13.x drivers). All in build/build_ffmpeg_qp.sh + build_static_qp.sh.
+- VERIFIED: NEEDED = glibc family + libstdc++ + libcuda only, RUNPATH $ORIGIN/lib;
+  qp_probe in -filters; smoke encodes x264/NVENC(3080Ti)/AV1 all complete with
+  "offsets loaded / qd applied"; full optimizer cell uhd1@2000 nvenc via static
+  binary: 1979.6 kbps vs 2000 target (pred 2026.7) = on-target.
+- tools/optimize.sh: added FFBIN/FPBIN env override (default unchanged = tree ffmpeg_g).
+- PUBLISHED: release qp-static-v1 on suedenglehem/jrottenberg-ffmpeg-sm_75_120,
+  asset ffmpeg-qp-static-x86_64-linux-gnu.zip 137,100,785 B upload-verified
+  (gh auth token as GITHUB_TOKEN). Stage: build/static-qp/ (SHA256SUMS regenerated,
+  RELEASE-QP.md notes). Staged libcuda removed from lib/ (see fix 3).
+- NOT committed (ffmpeg-docker + pertitle working trees) — commit on user OK.
