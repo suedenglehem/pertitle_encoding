@@ -989,6 +989,9 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
   _dl_x86_cpu_features (undefined when linked statically on glibc 2.39). FINAL FIX:
   disable -ffast-math in the x265 CMakeLists (scalar build, static link stays pure;
   patch in vendor tree + staged tree + roi-fix record #4). libmvec pins reverted.
-  Rebuild #3 running (log /tmp/static_build_v3.log); on green: smoke test
-  build/static-qp/ffmpeg (x265 4.2 banner, qp_probe encode, decode-clean) then publish
-  qp-static-v2 (TAG=qp-static-v2 REPO=/dd2/andrei/pertitle GITHUB_TOKEN=$(gh auth token)).
+  Rebuild #3 GREEN (all three static-link gates OK; NEEDED = glibc family + C++ + libcuda
+  only, no libmvec). Smoke test: qp_probe offsets=2 + libx265 crf28 (aq-mode=1 default)
+  exit 0, decode-clean; actuator live in the release binary (offsets 0->2 = 967694->770129
+  B, -20.4%); X265_BUILD 217 (4.2) via x265_encoder_open_217 in the static lib.
+  qp-static-v2 PUBLISHED: pertitle_encoding release, asset ffmpeg-qp-static-x86_64-linux-gnu.zip
+  (133.9 MB, upload verified). release_static_qp.sh: 95M threshold + MODE_OVERRIDE (ffmpeg-docker).
