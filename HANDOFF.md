@@ -917,6 +917,22 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
   RELEASE-QP.md notes). Staged libcuda removed from lib/ (see fix 3).
 - NOT committed (ffmpeg-docker + pertitle working trees) — commit on user OK.
 
+## 2026-12-09 late — release moved to pertitle_encoding + source tree copied here
+- User: "your repo is https://github.com/suedenglehem/pertitle_encoding". Release
+  qp-static-v1 created THERE too (gh api, asset-mode): tag on 042a3db, asset
+  ffmpeg-qp-static-x86_64-linux-gnu.zip 137,100,785 B state=uploaded, published
+  04:17:20Z -> https://github.com/suedenglehem/pertitle_encoding/releases/tag/qp-static-v1
+  jrottenberg copy DELETED per user (release + tag, 2026-12-09).
+- Source tree COPIED into this repo: /dd2/andrei/pertitle/ffmpeg-src-qp/ (115M,
+  exact export the static build used: ffmpeg-src HEAD bd9ecd48f2 + uncommitted diff).
+  Future qp_probe source work happens HERE, not in ffmpeg-docker/ffmpeg-src.
+- ffmpeg-docker state (answer to "did you patch sources there"): YES — the add-on
+  lives in ffmpeg-docker/ffmpeg-src branch qpmap-qp-probe (commits 051715e757 nvenc
+  qpmap+qp_probe, 49979d6771 svt-av1 roi_side, 4871f0342b roi_side, bd9ecd48f2 cuts)
+  + uncommitted doc/encoders.texi, doc/muxers.texi, libavcodec/libsvtav1.c,
+  libavformat/mpegtsenc.c edits. ffmpeg-docker main only has build scripts (6d96522,
+  pushed). Nothing deleted there.
+
 ## 2026-12-09 — x265 4K corpus DONE (task #31)
 - dataset4k_x265: FILL_COMPLETE 12/12 (pass 2), crf 14-40 step 1, 4968 rows.
 - model_4k720_x265: CV bits 0.2282 / vmaf 1.203 / p05 1.659. Old model_x265 off-regime
