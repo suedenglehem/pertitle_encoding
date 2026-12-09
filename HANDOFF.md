@@ -980,3 +980,15 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
   build_static_x265qp.sh) building patched x265 4.2 static in-container + re-pinning
   shadow x265.pc; build_static_qp.sh running; then smoke test + release v2 (TAG=qp-static-v2
   REPO=/dd2/andrei/pertitle GITHUB_TOKEN=$(gh auth token)).
+- COMMITTED+PUSHED (2026-12-09): pertitle 1f22532 -> tsduck-expansion-eval (x265 roi-fix
+  record, 4K range cells + drivers/reports, README table); ffmpeg-docker b0a5b44 -> main
+  (x265 layer, build_static_x265qp.sh, release REPO/TAG overrides).
+- v2 build #1 FAILED the static link gate: ffmpeg gained NEEDED libmvec.so.1 (x265 4.2
+  -ffast-math vectorized math calls). Attempted libmvec.a static pin (build #2) FAILED
+  configure's x265 probe link: libmvec.a ifunc resolvers reference loader-only
+  _dl_x86_cpu_features (undefined when linked statically on glibc 2.39). FINAL FIX:
+  disable -ffast-math in the x265 CMakeLists (scalar build, static link stays pure;
+  patch in vendor tree + staged tree + roi-fix record #4). libmvec pins reverted.
+  Rebuild #3 running (log /tmp/static_build_v3.log); on green: smoke test
+  build/static-qp/ffmpeg (x265 4.2 banner, qp_probe encode, decode-clean) then publish
+  qp-static-v2 (TAG=qp-static-v2 REPO=/dd2/andrei/pertitle GITHUB_TOKEN=$(gh auth token)).

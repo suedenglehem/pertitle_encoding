@@ -38,6 +38,13 @@ our custom ffmpeg itself (`nice -n 10`, tree at `/dd2/andrei/ffmpeg-docker/ffmpe
 `LD_LIBRARY_PATH` set inside the script). The `qp_probe` filter exists **only** in that tree;
 system ffmpeg fails with `No such filter: qp_probe`.
 
+**Static release (no build needed):** GitHub releases of this repo ship a static
+`ffmpeg`/`ffprobe`/`ffplay` bundle with `qp_probe` baked in (glibc-family dynamic deps only;
+`lib/` carries the NVIDIA runtime libs, system `libcuda.so.1` is used). Latest: **`qp-static-v2`**
+— x265 4.2 with the ROI lifetime fix (v1's x265 ROI path SIGSEGVs with `aqMode>0` + nonzero
+offsets; root cause + patch: `vendor/x265/roi-fix/`). Unpack, run `./ffmpeg` from the bundle
+dir (RUNPATH `$ORIGIN/lib`).
+
 ```bash
 cd /dd2/andrei/pertitle
 tools/optimize.sh IN.mp4 --codec libx264 --target-kbps 4000 --model models/model_hd12.joblib

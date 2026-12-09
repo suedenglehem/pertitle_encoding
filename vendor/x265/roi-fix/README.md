@@ -12,11 +12,17 @@ encoder.cpp:1792 memcpys into m_quantOffsets == NULL -> SIGSEGV.
 Reproduces on x265 3.5 and 4.2, all presets with aqMode>0, any nonzero
 offset; aqMode=0 skips ROI (actuator inert).
 
-Fix (this dir = patched encoder.cpp + frame.cpp):
+Fix (this dir = patched encoder.cpp + frame.cpp + CMakeLists.txt):
 1. encoder.cpp reuse branch: allocate m_quantOffsets on demand when the
    input carries offsets and the recycled frame has none.
 2. encoder.cpp memcpy: guard `inFrame[0]->m_quantOffsets != NULL`.
 3. frame.cpp destroy(): NULL m_quantOffsets after delete[] (hygiene).
+4. CMakeLists.txt: -ffast-math disabled (static-release delta, 2026-12-09).
+   With fast-math the static lib calls vectorized math (_ZGVeN8v_*) only
+   libmvec provides; libmvec.a cannot link statically on glibc 2.39 (its
+   ifunc resolvers reference loader-only _dl_x86_cpu_features) and
+   libmvec.so.1 would break the release's no-dynamic-NEEDED gate. Scalar
+   build keeps the static link pure. Host dynamic install unaffected.
 
 Build: cmake -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=on -DENABLE_CLI=off
 ../source && make -j 32 && sudo make install (prefix /usr/local); ffmpeg-src
