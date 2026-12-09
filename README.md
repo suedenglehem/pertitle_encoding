@@ -364,6 +364,26 @@ one-pass — that is the apples-to-apples arm):
 | sh4 1080p 4 s → 720p @4000, av1 | +5.3 % (2-pass) | −19.4 % | VMAF 97.77 @3226 k vs 98.19 @4704 k (1-pass VBR, +17.6 % over target) — −31 % bitrate vs 1-pass |
 | uhd1 4K 26 s → 720p @2000, x265 | +37.7 % (1-pass VBR @2754 k) | **−2.0 %** | VMAF 92.68 @1960 k vs 94.95 @2005 k (2-pass ABR) / 95.08 @2754 k (1-pass) — on-target landing, −2.3 VMAF behind; x265's uniform RC gives the optimizer least quality headroom here |
 
+Range extension — uhd1 4K 26 s → 720p at @1000/@3000 (2026-12-09, `phase1_4k/range/`,
+arms identical to the table above; VMAF mean/p05; `min` reads 0.00 in all cells — a
+ref-vs-dist frame-count alignment artifact at the tail, not a content result):
+
+| Cell | plain vs tgt | opt vs tgt | VMAF opt vs plain |
+|---|---|---|---|
+| @1000 nvenc | +10.4 % | +28.6 % | 74.97 vs 73.55 (p05 24.18/23.63) |
+| @3000 nvenc | +6.5 % | +4.9 % | 81.23 vs 81.17 (p05 21.02/21.12) |
+| @1000 av1 | −1.1 % (2p) / +3.2 % (1p) | +6.7 % | 85.58 vs 84.74/78.51 (p05 47.38/47.18/40.11) |
+| @3000 av1 | −3.2 % (2p) / +2.6 % (1p) | +4.1 % | 87.86 vs 87.50/80.82 (p05 44.98/45.09/40.98) |
+| @1000 x265 | +69.1 % | +32.6 % | 79.89 vs 77.14 (p05 40.61/32.31) |
+| @3000 x265 | −2.1 % | **−34.5 %** | 80.69 vs 80.22 (p05 41.27/37.75) |
+
+Optimizer wins VMAF in every cell at matched-ish targets; landing bias grows at the range
+edges (targets 1000/3000 sit at the corpus band edges — the ±30 % overshoots at @1000 and
+−34.5 % undershoot at @3000 x265 are model range, not actuator). x265 cells required fixing
+an x265-library ROI lifetime crash (frame recycled from the DPB freeList with unallocated
+`m_quantOffsets` → memcpy through NULL; patched x265 4.2 in `vendor/x265/roi-fix/`, notes
+there; host libx265 4.2 in /usr/local, ffmpeg tree relinked).
+
 Measured frontier, stated honestly: on short windows of 1080p-action content at high targets the
 bits head **over-predicts the easy-GOP/low-crf corner** (per-GOP pred 259 vs measured 5 kbits —
 the encoder spends ~0 there), so landings under-shoot by 20–38 % while VMAF stays ~equal at

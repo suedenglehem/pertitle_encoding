@@ -1,0 +1,13 @@
+{
+ "out": "phase1_4k/range/uhd1_1000_x265_opt.mp4",
+ "frames": 648,
+ "decode_errors": false,
+ "max_gap_s": 0.04,
+ "max_gap_src_s": 0.04,
+ "duration_src": 25.92,
+ "duration_out": 25.92,
+ "log_hits": 0,
+ "violations": [],
+ "warnings": [],
+ "ok": true
+}

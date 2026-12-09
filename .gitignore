@@ -11,3 +11,9 @@ dataset*/_*/
 phase1_4k/*.mp4
 phase1_4k720/*.mp4
 phase1_720act/*.mp4
+phase1_4k/range/*.mp4
+phase1_4k/range/vmaf_*.json
+vendor/x265/x265_3.5/
+vendor/x265/Multicorewareinc*/
+vendor/x265/*.tar.gz
+phase1_4k/*.mp4

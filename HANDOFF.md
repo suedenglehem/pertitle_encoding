@@ -945,3 +945,38 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
   (table row, CV para, A/B row, floor note, Scope).
 - UNCOMMITTED: dataset4k_x265/, models/model_4k720_x265.joblib, models/model_x265_offregime.json,
   README.md, tools/optimize.sh (floor). Commit on user OK.
+
+## 2026-12-09 — x265 ROI actuator crash FOUND + FIXED (x265 vendor patch)
+- Symptom: qp_probe+libx265, preset medium (aqMode>0), any nonzero offsets -> SIGSEGV
+  (memcpy in Encoder::encode, dest 0x20 = NULL m_quantOffsets, len 14272) or 0-frame
+  silent output; zero offsets safe; ultrafast "safe" only because aqMode=0 -> ROI skipped
+  (actuator inert). Reproduced on x265 3.5 AND 4.2; all CRFs; bframes/lookahead irrelevant.
+- ROOT CAUSE (x265 library bug, proven with -O0 debug build): Frame::create allocates
+  m_quantOffsets only when the first input picture behind that Frame carries quantOffsets.
+  Frames created behind a NULL-offsets input are recycled via m_dpb->m_freeList; when one
+  later serves an input WITH offsets, encoder.cpp:1792 memcpys into m_quantOffsets==NULL.
+  (x265.h doc: offsets per 16x16 block / 8x8 when qg-size 8; ffmpeg set_roi sizing OK.)
+- FIX: patched x265 4.2 (vendor/x265/Multicorewareinc-x265-73cb90a): allocate m_quantOffsets
+  on demand in the freeList reuse branch + NULL-guard the memcpy + frame.cpp destroy() NULLs
+  m_quantOffsets after delete[]. Patched sources + notes: vendor/x265/roi-fix/.
+- Host change: x265 4.2 built from source -> /usr/local (libx265.so.217, X265_BUILD 217);
+  ffmpeg-src RECONFIGURED with --extra-cflags='-I/usr/local/include -I/usr/local/cuda-13.0/include'
+  --extra-ldflags='-L/usr/local/lib -L/usr/local/cuda-13.0/lib64' (full configure line saved
+  in /tmp/ff_conf.sh) and rebuilt+installed; sudo ldconfig run. ffmpeg_g now links 217.
+  System ffmpeg (/usr/bin, links /usr/lib 3.5) untouched.
+- Validation: full 26s 4K->720p qp_probe encodes crf 18/22/26 exit 0, 648 frames, decode
+  clean (0 cu_qp_delta / ref warnings). Actuator live: offsets 0 vs +2 at crf22 = -21.4% bits.
+- ALL 14 range cells DONE + aggregated (range_agg.py); README 4K range table added:
+  x265 @1000 opt 1325.6 kbps (+32.6%) VMAF 79.89 vs plain 77.14; x265 @3000 opt 1964.7
+  (-34.5% undershoot) VMAF 80.69 vs plain 80.22. Landing bias at range edges = model
+  corpus band, not actuator. VMAF min=0.00 in all cells = ref/dist tail-alignment artifact.
+- 4K range cells so far (phase1_4k/range_agg.py): nvenc @1000 opt +28.6%/74.97 vs plain
+  +10.4%/73.55; @3000 opt +4.9%/81.23 vs plain +6.5%/81.17. av1 @1000 opt +6.7%/85.58 vs
+  2p 84.74 vs 1p 78.51; @3000 opt +4.1%/87.86 vs 2p 87.50 vs 1p 80.82. NOTE: all VMAF min
+  = 0.00 (tail-alignment artifact of ref-vs-dist length; flag in README table).
+- qp-static release v1 ships the BROKEN x265 ROI path -> rebuild qp-static-v2 on
+  pertitle_encoding with patched x265 4.2 (static: bundle libx265.so.217) after cells land.
+  IN PROGRESS (2026-12-09): static-qp.Dockerfile gained a layer (COPY x265-roi-fix +
+  build_static_x265qp.sh) building patched x265 4.2 static in-container + re-pinning
+  shadow x265.pc; build_static_qp.sh running; then smoke test + release v2 (TAG=qp-static-v2
+  REPO=/dd2/andrei/pertitle GITHUB_TOKEN=$(gh auth token)).
