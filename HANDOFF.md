@@ -916,3 +916,16 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
   (gh auth token as GITHUB_TOKEN). Stage: build/static-qp/ (SHA256SUMS regenerated,
   RELEASE-QP.md notes). Staged libcuda removed from lib/ (see fix 3).
 - NOT committed (ffmpeg-docker + pertitle working trees) — commit on user OK.
+
+## 2026-12-09 — x265 4K corpus DONE (task #31)
+- dataset4k_x265: FILL_COMPLETE 12/12 (pass 2), crf 14-40 step 1, 4968 rows.
+- model_4k720_x265: CV bits 0.2282 / vmaf 1.203 / p05 1.659. Old model_x265 off-regime
+  on these rows: 0.9752 / 5.065 / 6.049 (4.3x) -> models/model_x265_offregime.json.
+- optimize.sh floor: libx265 now scale-aware (14 with --scale = corpus bottom; 18 for 1080p).
+- Validation cell uhd1 4K->720p @2000 (libx265, new model): measured 1960.3 kbps (-2.0%,
+  pred 1994.9). A/B: optimizer 92.68 VMAF @1960 vs 2p-ABR 94.95 @2005 vs 1p-VBR 95.08 @2754
+  (+37.7% overshoot). Honest read: on-target landing, quality -2.3 VMAF behind both
+  baselines on this cell (x265 uniform RC = least actuator headroom). README updated
+  (table row, CV para, A/B row, floor note, Scope).
+- UNCOMMITTED: dataset4k_x265/, models/model_4k720_x265.joblib, models/model_x265_offregime.json,
+  README.md, tools/optimize.sh (floor). Commit on user OK.

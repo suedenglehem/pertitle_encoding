@@ -133,7 +133,7 @@ if [[ "$BASE" == auto && "$FB" == ok ]]; then
     case "$CODEC" in
         *nvenc*)   SF=8.0 ;;   # dataset4k_nvenc(_low): qp 8-42
         libsvtav1) SF=10.0 ;;  # dataset4k_av1 + _low: crf 10-52
-        libx265)   SF=18.0 ;;  # dataset265: crf 18-36
+        libx265)   if [ -n "$SCALE" ]; then SF=14.0; else SF=18.0; fi ;;  # 4K: dataset4k_x265 crf 14-40; 1080p: dataset265 crf 18-36
         *)         SF=12.0 ;;  # dataset4k / model_4k720: crf 12-38
     esac
     BASE=$($PY -I -c "

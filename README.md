@@ -54,6 +54,7 @@ tools/optimize.sh IN.mp4 --codec libx264 --target-kbps 4000 --model models/model
 | `libx264` + `--scale 1280x720` | `models/model_4k720.joblib` | x264 `quantOffsets` @720p | `dataset4k/`, 12 4K clips, crf 12–38 step 1, 4968 rows | 4K 10–100 Mbps sources → 720p 1–3 Mbps; normalizes to 25 fps |
 | `hevc_nvenc` + `--scale 1280x720` | `models/model_4k720_nvenc.joblib` | `qpDeltaMap` delta-QP @720p | `dataset4k_nvenc/` + `_low/` + `_action/`, 29 files, qp 8–42 step 1, 9240 rows | RTX 3080 Ti (`CUDA_VISIBLE_DEVICES=1`); baseline = 1-pass VBR (NVENC has no 2-pass) |
 | `libsvtav1` + `--scale 1280x720` | `models/model_4k720_av1.joblib` | ROI-map segment QP @720p | `dataset4k_av1/` + `_low/`, 17 files, crf 10–52 step 1, 7288 rows | CPU (30-series NVENC has no AV1); preset 8 |
+| `libx265` + `--scale 1280x720` | `models/model_4k720_x265.joblib` | x265 `quantOffsets` @720p | `dataset4k_x265/`, 12 4K clips, crf 14–40 step 1, 4968 rows | CPU; auto-match floor 14 when `--scale` (18 for 1080p) |
 
 **All flags** (defaults in parentheses):
 
@@ -347,6 +348,10 @@ stragglers; `JOBS=1` (serial) is the regime that converges.
 | vmaf_mean | **0.999** | 5.234 | **0.885** | 4.948 |
 | vmaf_p05 | **1.406** | 6.669 | **1.295** | 6.224 |
 
+x265 4K (`dataset4k_x265/`, 12 clips, crf 14–40 step 1, 4968 rows) → `model_4k720_x265`:
+CV mae **0.2282** / 1.203 / 1.659; the old 1080p `model_x265` scores 0.9752 / 5.065 / 6.049
+on these rows (off-regime, ≈ 4.3× bitrate error — same regime gap as nvenc/av1).
+
 Fair A/B via `tools/test.sh` (both arms encode the same crf8 pre-cut; plain = 1-pass VBR for
 NVENC, 2-pass ABR for AV1; the 1-pass AV1 baseline measured separately since the optimizer is
 one-pass — that is the apples-to-apples arm):
@@ -357,13 +362,15 @@ one-pass — that is the apples-to-apples arm):
 | uhd1 4K 26 s → 720p @2000, av1 | −0.9 % (2-pass) | **+3.6 %** | VMAF 95.39 vs 94.86 (2-pass) / **93.55 (1-pass @2026 k)** → +1.84 VMAF vs 1-pass |
 | sh4 1080p 4 s → 720p @4000, nvenc | +0.4 % | −21.4 % | VMAF 97.92 @3144 k vs 98.12 @4016 k — −21 % bitrate for −0.19 VMAF |
 | sh4 1080p 4 s → 720p @4000, av1 | +5.3 % (2-pass) | −19.4 % | VMAF 97.77 @3226 k vs 98.19 @4704 k (1-pass VBR, +17.6 % over target) — −31 % bitrate vs 1-pass |
+| uhd1 4K 26 s → 720p @2000, x265 | +37.7 % (1-pass VBR @2754 k) | **−2.0 %** | VMAF 92.68 @1960 k vs 94.95 @2005 k (2-pass ABR) / 95.08 @2754 k (1-pass) — on-target landing, −2.3 VMAF behind; x265's uniform RC gives the optimizer least quality headroom here |
 
 Measured frontier, stated honestly: on short windows of 1080p-action content at high targets the
 bits head **over-predicts the easy-GOP/low-crf corner** (per-GOP pred 259 vs measured 5 kbits —
 the encoder spends ~0 there), so landings under-shoot by 20–38 % while VMAF stays ~equal at
 lower bitrate; at 14-GOP demo scale the anomalies average out and landings hit the target
 (±4 %). The auto-match search floor in `tools/optimize.sh` is codec-dependent — each model's
-trained band bottom (nvenc 8, av1 10, x265 18, x264 12); pinning above it starves high targets.
+trained band bottom (nvenc 8, av1 10, x265 18 = 14 with `--scale`, x264 12); pinning above it
+starves high targets.
 
 ### Caveats that apply everywhere
 
@@ -458,8 +465,8 @@ geometry violation.
 
 - Trained regimes: >720p sources 2–30 Mbps → 2–8 Mbps encodes (1080p corpus, GOP 48 @25p)
   and **4K ≥2048p 10–100 Mbps sources → 720p 1–8 Mbps** (`--scale 1280x720`; `model_4k720`
-  x264, `model_4k720_nvenc` hevc_nvenc, `model_4k720_av1` libsvtav1 — corpora built
-  2026-12-08/09; x265 4K corpus not built). Anything else needs a fresh
+  x264, `model_4k720_nvenc` hevc_nvenc, `model_4k720_av1` libsvtav1, `model_4k720_x265`
+  libx265 — corpora built 2026-12-08/09). Anything else needs a fresh
   corpus + retrain; `--fallback heuristic` keeps you functional meanwhile.
 - HDR color-metadata pass-through is encoder-level, unchecked; field flags survive but aren't
   bit-verified; long-stream acceptance = 750f artifacts, not multi-hour runs.
