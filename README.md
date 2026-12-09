@@ -348,14 +348,15 @@ stragglers; `JOBS=1` (serial) is the regime that converges.
 | vmaf_p05 | **1.406** | 6.669 | **1.295** | 6.224 |
 
 Fair A/B via `tools/test.sh` (both arms encode the same crf8 pre-cut; plain = 1-pass VBR for
-NVENC, 2-pass ABR for AV1):
+NVENC, 2-pass ABR for AV1; the 1-pass AV1 baseline measured separately since the optimizer is
+one-pass — that is the apples-to-apples arm):
 
 | Cell | plain vs target | optimizer vs target | quality |
 |---|---|---|---|
-| uhd1 4K 26 s → 720p @2000, nvenc | +10.9 % | **+1.9 %** | lands on target, 14-GOP offsets active |
-| uhd1 4K 26 s → 720p @2000, av1 | −0.9 % | **+3.6 %** | lands on target |
+| uhd1 4K 26 s → 720p @2000, nvenc | +10.9 % | **+1.9 %** | VMAF 93.96 @2039 k vs 93.71 @2218 k — **−8 % bitrate, +0.25 VMAF** |
+| uhd1 4K 26 s → 720p @2000, av1 | −0.9 % (2-pass) | **+3.6 %** | VMAF 95.39 vs 94.86 (2-pass) / **93.55 (1-pass @2026 k)** → +1.84 VMAF vs 1-pass |
 | sh4 1080p 4 s → 720p @4000, nvenc | +0.4 % | −21.4 % | VMAF 97.92 @3144 k vs 98.12 @4016 k — −21 % bitrate for −0.19 VMAF |
-| sh4 1080p 4 s → 720p @4000, av1 | +5.3 % | −19.4 % | VMAF 97.83 @3421 k vs 98.14 @4213 k |
+| sh4 1080p 4 s → 720p @4000, av1 | +5.3 % (2-pass) | −19.4 % | VMAF 97.77 @3226 k vs 98.19 @4704 k (1-pass VBR, +17.6 % over target) — −31 % bitrate vs 1-pass |
 
 Measured frontier, stated honestly: on short windows of 1080p-action content at high targets the
 bits head **over-predicts the easy-GOP/low-crf corner** (per-GOP pred 259 vs measured 5 kbits —

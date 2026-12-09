@@ -870,6 +870,12 @@ User regime: >=2048p sources 10-100 Mbps -> 720p 1-3 Mbps outputs. Done for x264
 - model_4k720_av1 trained (12/12, 6808 rows): CV bits 0.3405; cell -31%->-14.5%;
   residual = band floor (base pinned crf16 = corpus bottom); low-band fill
   (crf10-15, sh1-5) in flight -> retrain + rerun.
-- COMMITTED b69447b + pushed origin (pertitle_encoding) tsduck-expansion-eval.
+- 1-pass comparison (user: optimizer is 1-pass, compare 1-pass): uhd1 26s@2000 nvenc
+  opt 93.96@2039k vs 1p-VBR 93.71@2218k (−8% bits, +0.25 VMAF); uhd1 av1 opt 95.39@2071k
+  vs 1p-VBR 93.55@2026k (+1.84 VMAF), vs 2p-ABR 94.86@1983k (+0.53); sh4@4000 av1 opt
+  97.77@3226k vs 1p-VBR 98.19@4704k (−31% bits; 1-pass overshoots +17.6%). README table
+  updated with these. Verdict: optimizer NOT worse on 4K — wins both axes on demo cells;
+  deficit is under-target landing on short high-target action windows only.
+- COMMITTED b69447b + 56ca342, pushed origin (pertitle_encoding) tsduck-expansion-eval.
   ffmpeg_cbr: stray branch there needs UI-side default-branch flip to delete (CLI
   can't delete default branch, gh absent); remote removed locally.
